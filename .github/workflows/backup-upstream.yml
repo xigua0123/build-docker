@@ -1,0 +1,112 @@
+name: Backup Upstream Sources
+
+# 独立 backup 分支：定时检查三个上游仓库，有新提交则按提交日期归档 tar.gz，
+# 每个组件仅保留最近 5 份。main 分支不存放归档，本地同步保持轻量。
+on:
+  schedule:
+    - cron: "*/30 * * * *" # 每 30 分钟检查一次上游更新（UTC）
+  workflow_dispatch: # 手动立即备份
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/backup-upstream.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: backup-upstream
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Prepare backup branch
+        run: |
+          if git ls-remote --exit-code --heads origin backup >/dev/null; then
+            git fetch -q origin backup
+            git checkout -B backup origin/backup
+          else
+            git checkout --orphan backup
+            git rm -rf . || true
+          fi
+
+      - name: Sync upstream archives
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          KEEP=5
+          changed=0
+
+          sync_one() {
+            local comp="$1" repo="$2" branch="$3"
+            local dir="$comp/backup"
+            local meta="$dir/.sha"
+            local sha date old_sha target count f
+            mkdir -p "$dir"
+
+            sha=$(gh api "repos/${repo}/commits/${branch}" --jq '.sha')
+            date=$(gh api "repos/${repo}/commits/${sha}" --jq '.commit.committer.date' | cut -c1-10)
+            old_sha=""
+            [ -f "$meta" ] && old_sha="$(tr -d '\r\n' < "$meta")"
+
+            if [ "$sha" = "$old_sha" ]; then
+              echo "[$comp] unchanged: ${sha:0:12}"
+            else
+              target="${dir}/${date}.tar.gz"
+              if [ -f "$target" ]; then
+                target="${dir}/${date}-${sha:0:7}.tar.gz"
+              fi
+              echo "[$comp] new commit ${sha:0:12} (${date}) -> $target"
+              curl -fsSL --retry 3 --max-time 300 \
+                "https://api.github.com/repos/${repo}/tarball/${sha}" -o "$target"
+              tar -tzf "$target" >/dev/null
+              printf '%s\n' "$sha" > "$meta"
+              changed=1
+            fi
+
+            count=0
+            for f in $(find "$dir" -maxdepth 1 -name '*.tar.gz' -printf '%f\n' | sort -r); do
+              count=$((count + 1))
+              if [ "$count" -gt "$KEEP" ]; then
+                echo "[$comp] prune old archive: $f"
+                rm -f "${dir}/${f}"
+                changed=1
+              fi
+            done
+          }
+
+          sync_one IPv6ProxyPool stmtc233/ipv6-proxy-pool main
+          sync_one Dirige Dirige/EMBY_CF master
+          sync_one MakkaPakka MakkaPakka518/EmbyProxy-VPS main
+
+          if [ "$changed" -eq 0 ]; then
+            echo "No upstream changes, nothing to commit."
+            exit 0
+          fi
+
+          git add -A
+          git commit -m "chore: backup upstream archives ($(date -u +%Y-%m-%dT%H:%M:%SZ)) [skip ci]"
+
+          for attempt in 1 2 3; do
+            if git push origin HEAD:backup; then
+              exit 0
+            fi
+            echo "push failed (attempt $attempt), fetching and rebasing..."
+            git fetch -q origin backup
+            git rebase origin/backup || { git rebase --abort; exit 1; }
+          done
+          echo "failed to push backup branch after 3 attempts" >&2
+          exit 1

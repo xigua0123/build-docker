@@ -1,0 +1,4 @@
+# 上游源码归档由 backup 分支统一维护，不进入 main 分支
+IPv6ProxyPool/backup/*.tar.gz
+Dirige/backup/*.tar.gz
+MakkaPakka/backup/*.tar.gz

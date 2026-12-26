@@ -13,8 +13,8 @@ RUN set -eu; \
     git init -q; \
     git remote add origin "${UPSTREAM_REPO}"; \
     if ! git fetch -q --depth 1 origin "${UPSTREAM_REF}"; then \
-      echo "fallback: shallow fetch main"; \
-      git fetch -q --depth 1 origin main; \
+      echo "fallback: shallow fetch master"; \
+      git fetch -q --depth 1 origin master; \
     fi; \
     git checkout -q FETCH_HEAD; \
     cd relay; \
