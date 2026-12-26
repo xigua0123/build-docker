@@ -1,0 +1,150 @@
+name: Build IPv6 Proxy Pool
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "IPv6ProxyPool/**"
+      - ".github/workflows/build-ipv6-proxy-pool.yml"
+  schedule:
+    - cron: "20 6 * * *" # 每天 14:20（北京时间）检查上游，错开避免并发回写冲突
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "忽略 SHA 缓存，强制重新打包"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-ipv6-proxy-pool
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: stmtc233/ipv6-proxy-pool
+  IMAGE_NAME: ipv6-proxy-pool
+  SHA_FILE: .cache/ipv6_proxy_pool_sha.txt
+
+jobs:
+  # ── 1. 检查上游 main 最新 commit，与仓库内已记录的 SHA 对比 ─────────────
+  pre-check:
+    name: Check upstream commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      SHA: ${{ steps.check.outputs.SHA }}
+      SHORT: ${{ steps.check.outputs.SHORT }}
+      SKIP_BUILD: ${{ steps.check.outputs.SKIP_BUILD }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compare upstream HEAD with recorded SHA
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          SHA=$(gh api "repos/${UPSTREAM_REPO}/commits/main" --jq '.sha')
+          [ -n "$SHA" ] || { echo "::error::无法获取上游 HEAD"; exit 1; }
+          SHORT=${SHA:0:12}
+          OLD=$(cat "$SHA_FILE" 2>/dev/null || true)
+          echo "SHA=$SHA" >> "$GITHUB_OUTPUT"
+          echo "SHORT=$SHORT" >> "$GITHUB_OUTPUT"
+          # push 到 main 说明本打包仓库的 Dockerfile/workflow 有改动，需要重建；
+          # 定时触发则仅在上游 commit 变化时重建。
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] || [ "$FORCE" = "true" ] || [ "$SHA" != "$OLD" ]; then
+            echo "SKIP_BUILD=false" >> "$GITHUB_OUTPUT"
+            echo "将构建上游 ${SHORT}（上次记录: ${OLD:-无}）"
+          else
+            echo "SKIP_BUILD=true" >> "$GITHUB_OUTPUT"
+            echo "上游无更新（${SHORT}），跳过构建"
+          fi
+
+  # ── 2. 由上游源码构建 amd64 + arm64 并推送 Docker Hub ───────────────────
+  build:
+    name: Build and push
+    needs: pre-check
+    if: needs.pre-check.outputs.SKIP_BUILD == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check Docker Hub secrets
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -z "$DOCKERHUB_USERNAME" ] || [ -z "$DOCKERHUB_TOKEN" ]; then
+            echo "::error::缺少 Secrets：DOCKERHUB_USERNAME / DOCKERHUB_TOKEN"
+            exit 1
+          fi
+
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest
+            type=raw,value=upstream-${{ needs.pre-check.outputs.SHORT }}
+            type=sha,format=short
+          labels: |
+            org.opencontainers.image.title=ipv6-proxy-pool (ifox edition)
+            org.opencontainers.image.description=IPv6 SOCKS5 proxy pool with PIN-based sticky egress for ifox
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./IPv6ProxyPool
+          file: ./IPv6ProxyPool/Dockerfile
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            UPSTREAM_REF=${{ needs.pre-check.outputs.SHA }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # ── 3. 将已构建的 SHA 持久写回仓库，供下次运行比对 ──────────────────────
+  record:
+    name: Record upstream SHA
+    needs: [pre-check, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Update SHA mark
+        run: |
+          mkdir -p .cache
+          echo "${{ needs.pre-check.outputs.SHA }}" > "$SHA_FILE"
+          if ! git diff --quiet -- "$SHA_FILE"; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add "$SHA_FILE"
+            git commit -m "chore: record ipv6-proxy-pool upstream ${{ needs.pre-check.outputs.SHORT }} [skip ci]"
+            BRANCH="${GITHUB_REF_NAME:-main}"
+            for attempt in 1 2 3; do
+              if git push origin "HEAD:${BRANCH}"; then
+                exit 0
+              fi
+              echo "::warning::git push 失败（第 ${attempt}/3 次），同步远端后重试"
+              git fetch origin "${BRANCH}"
+              git rebase "origin/${BRANCH}" || { git rebase --abort; exit 1; }
+            done
+            echo "::error::git push 重试 3 次仍失败"
+            exit 1
+          fi
