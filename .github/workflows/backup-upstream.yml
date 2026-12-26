@@ -4,7 +4,7 @@ name: Backup Upstream Sources
 # 每个组件仅保留最近 5 份。main 分支不存放归档，本地同步保持轻量。
 on:
   schedule:
-    - cron: "*/30 * * * *" # 每 30 分钟检查一次上游更新（UTC）
+    - cron: "30 6 * * *" # 每天北京时间 14:30 检查一次上游更新
   workflow_dispatch: # 手动立即备份
   push:
     branches: [main]

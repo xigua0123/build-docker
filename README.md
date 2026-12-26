@@ -36,7 +36,7 @@
 
 为防止上游删库，仓库另有独立的 `backup` 分支（孤儿分支，不含 `main` 的文件与历史），由 `.github/workflows/backup-upstream.yml` 自动维护：
 
-- **备份方式**：每 30 分钟检查三个上游仓库的最新 commit；有变化时下载源码 `tar.gz`，按上游提交日期命名为 `YYYY-MM-DD.tar.gz`，存放于各组件 `<组件>/backup/` 目录，并在同目录 `.sha` 记录已备份的 commit SHA。
+- **备份方式**：每天北京时间 14:30 检查三个上游仓库的最新 commit；有变化时下载源码 `tar.gz`，按上游提交日期命名为 `YYYY-MM-DD.tar.gz`，存放于各组件 `<组件>/backup/` 目录，并在同目录 `.sha` 记录已备份的 commit SHA。
 - **保留策略**：每个组件仅保留最近 5 个归档，更旧的自动清理；可手动运行该工作流立即备份。
 - **本地同步**：`main` 分支不包含归档，本地 `remote.origin.fetch` 已限定为仅跟踪 `main`，GitHub Desktop 日常同步不会下载 `backup` 分支的大文件；本地磁盘上已存在的归档被 `.gitignore` 忽略，仍可留作离线备份。
 
