@@ -42,22 +42,70 @@
 
 ## IPv6 Proxy Pool 部署（适配 ifox）
 
+提供两套 compose 文件，按网络需求二选一，不可同时运行：
+
+| 文件 | 网络方式 | IPv4 地址 | 适用 |
+|---|---|---|---|
+| `IPv6ProxyPool/docker-compose.yml` | `network_mode: host` | 无独立 IPv4，与宿主机共用 | 默认方案；ifox 与 Docker 宿主机同机或需宿主机本地访问 |
+| `IPv6ProxyPool/docker-compose.macvlan.yml` | macvlan 独立网络（yml 自建） | 固定 `MACVLAN_IP`（如 `192.168.10.240`） | 需要容器独立固定 IPv4，由局域网其他机器访问 |
+
+### 方式一：host 版（`docker-compose.yml`，默认）
+
+使用 `network_mode: host`，容器与宿主机共享网络栈，直接继承宿主机网卡的 `/64` 与默认路由，无需预先创建任何 Docker 网络；ifox 通过宿主机局域网 IP 访问 `1080`。缺点是独占宿主机 1080 端口，且需用防火墙限制来源。
+
+**IPv4 地址**：host 模式没有独立 IPv4，也没有 `ipv4_address` 参数；容器直接使用宿主机 `NETWORK_NAME` 网卡的 IPv4，在宿主机执行 `ip -4 addr show eth0`（或 `hostname -I`）即可确认，`RelayPoolURL` 填该地址与 `PORT`。容器内 `docker exec ipv6-proxy-pool ip -4 addr show eth0` 的输出与宿主机一致。
+
 ```bash
 cd IPv6ProxyPool
-cp .env.example .env   # 将 NETWORK_NAME 改为宿主机真实网卡名（ip -6 addr 查看）
+# 如需修改网卡名或端口：cp .env.example .env 后编辑
 docker compose up -d
 ```
 
-### docker-compose.yml 简介
+#### host 版 compose 说明
 
-只定义了一个服务 `ipv6-proxy-pool`，关键点：
+- `image: xigua0123/ipv6-proxy-pool:latest`；`restart: unless-stopped` 保证异常退出后自动重启。
+- `environment`：仅保留三项常需按机器调整的变量——`TZ`（日志时区）、`NETWORK_NAME`（宿主机持有公网 IPv6 `/64` 的网卡名，非 `eth0` 需改）、`PORT`（SOCKS5 端口，不用 1080 时改）。复制 `.env.example` 为 `.env` 即可覆盖，不改则使用默认值。
+- 其余业务参数已内置于镜像 `entrypoint.sh` 默认值：`MODE=nic`、`SELECT=hash`、`IPV4=on`、`REMOVE_OLD_IPS=n`、`ADD_IPS=y`、`ADD_IP_COUNT=1000`、`LISTEN=0.0.0.0`。如确需覆盖，在服务的 `environment:` 下追加对应变量（键名见 `.env.example` 注释）。若改用 `MODE=anyipv6`，需上游将整个前缀路由到本机；网关位于前缀内时添加 local 路由会导致断网。
 
-- `image`：默认 `${IPOOL_IMAGE:-xigua0123/ipv6-proxy-pool:latest}`，可通过 `.env` 覆盖；`restart: unless-stopped` 保证异常退出后自动重启。
-- `network_mode: host`：直接共享宿主机网络栈，容器才能操作宿主机网卡上的 IPv6 前缀，ifox 也能通过宿主机局域网 IP 直连 1080 端口；bridge 网络无法做到。
-- `cap_add: [NET_ADMIN, NET_RAW]`：批量添加 `/128` 地址、配置 local 路由所需权限；`ulimits.nofile` 提到 1048576 以支撑大地址池。
-- `environment`：全部参数由同目录 `.env` 注入，核心为 `NETWORK_NAME`（网卡名）、`PORT`/`LISTEN`（监听地址）、`MODE`（`nic` / `anyipv6`）、`SELECT`（`hash` 固定出口）、`IPV4`、`ADD_IP_COUNT` 等；容器入口脚本据此生成 `config.ini` 并自动回答启动提问，无需交互。
+### 运行权限（两套 compose 通用，默认均已包含）
 
-默认 `MODE=nic`、`SELECT=hash`、`IPV4=on`、`LISTEN=0.0.0.0:1080`。若改用 `MODE=anyipv6`，需上游将整个前缀路由到本机；网关位于前缀内时添加 local 路由会导致断网。
+程序通过 `ip -batch` 往 `NETWORK_NAME` 批量添加 `/128` 地址，需要网络管理权限；Docker 默认不授予 `NET_ADMIN`，且该权限无法写进镜像默认值，因此两套 compose 均默认启用 `privileged: true`：
+
+```yaml
+    privileged: true
+```
+
+特权模式一次性放开全部内核能力，与常见 IPv6 代理池（如 `relayPool230`）的部署方式一致，确定性最高；容器本身已需要 root 并修改网卡 IPv6 地址。若希望收敛为最小权限，可将上面一行替换为：
+
+```yaml
+    cap_add:
+      - NET_ADMIN
+```
+
+`NET_RAW` 在 Docker 默认 capability 集合中已包含，无需重复声明；若收敛后出现 `RTNETLINK answers: Operation not permitted` 或绑定源地址失败，改回 `privileged: true` 即可。
+
+### 方式二：macvlan 版（`docker-compose.macvlan.yml`，固定 IPv4）
+
+适用于需要容器拥有独立固定 IPv4（例如 `192.168.10.240`）的场景。该 yml 在自身 `networks:` 中定义专属 macvlan 网络，**不复用已有网络**，无需预先 `docker network create`，按宿主机实际网络修改变量后直接启动：
+
+```bash
+cd IPv6ProxyPool
+docker compose -f docker-compose.macvlan.yml up -d
+```
+
+网络相关可调项（可直接改 yml 默认值，或写入 `.env` 覆盖）：
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `MACVLAN_PARENT` | `eth0` | 宿主机物理网卡，非 eth0 时修改 |
+| `MACVLAN_SUBNET` / `MACVLAN_GATEWAY` | `192.168.10.0/24` / `192.168.10.1` | 局域网 IPv4 子网与网关 |
+| `MACVLAN_IP` | `192.168.10.240` | 容器固定 IPv4，须在子网内且未被占用 |
+| `MACVLAN_IPV6_SUBNET` | `240e:331:37d6:5001::/64` | 宿主机公网 IPv6 `/64`，须按 `ip -6 addr show dev eth0` 的实际前缀修改（IPv6 前缀可能变动） |
+
+IPv6 默认路由由上游 RA 自动下发（`default via fe80::... dev eth0 proto ra`），无需指定 IPv6 网关，与 relayPool 的 macvlan 建网写法一致。
+
+- `NETWORK_NAME` 仍保持 `eth0`：容器内首个网卡即 macvlan 接口，Docker 会从 `MACVLAN_IPV6_SUBNET` 自动分配一个 `/64` 地址，程序由此提取前缀并批量添加 `/128` 出口地址；该模式仍为 `MODE=nic`，网关位于 `/64` 内不会冲突。
+- **限制**：macvlan 容器与宿主机本机默认不互通，ifox 需部署在局域网其他机器上访问 `MACVLAN_IP:PORT`；若 ifox 与 Docker 宿主机在同一台机器上，请改用 host 版。上游仍须将该 `/64` 路由到宿主机所在链路（on-link / NDP 可达）。
 
 ifox / ifox-test 后台「系统配置 → IPv6 代理池」填写：
 

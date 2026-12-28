@@ -1,36 +1,21 @@
-# 适配 ifox 的 IPv6 SOCKS5 代理池（host 网络 + NET_ADMIN/NET_RAW）
-# 启动：docker compose up -d
-# ifox 后台「系统配置 → IPv6 代理池」：
-#   RelayPoolURL          = socks5h://<宿主机局域网IP>:1080
-#   RelayPoolNoAuth       = false
-#   RelayPoolPassword     = ifox   （或任意固定值；参与哈希，改动会换出口）
-#   RelayPoolPinUserFormat= {pin}  （默认，PIN 直接作为 SOCKS5 用户名）
-# 注意：host 网络下 1080 对所有能访问宿主机的机器开放，请用防火墙限制来源。
+# IPv6 SOCKS5 代理池（适配 ifox 按 PIN 固定出口），启动：docker compose up -d
+# 仅下列三项常需按机器调节：可直接改冒号后的默认值，也可复制 .env.example 为 .env 覆盖；
+# 其余参数已内置镜像默认值：
+#   MODE=nic  SELECT=hash  IPV4=on  LISTEN=0.0.0.0
+#   REMOVE_OLD_IPS=n  ADD_IPS=y  ADD_IP_COUNT=1000
+# 权限说明：程序需操作宿主机网卡 IPv6，默认已启用 privileged: true；
+# 如需收敛为最小权限，可改用 cap_add: [NET_ADMIN]（详见 README）。
+# ifox 后台：RelayPoolURL=socks5h://<宿主机局域网IP>:<PORT>，RelayPoolNoAuth=false，
+#            RelayPoolPassword=ifox，RelayPoolPinUserFormat={pin}
+# 注意：host 网络下 1080（或自定义端口）对所有能访问宿主机的机器开放，请用防火墙限制来源。
 services:
   ipv6-proxy-pool:
-    image: ${IPOOL_IMAGE:-xigua0123/ipv6-proxy-pool:latest}
+    image: xigua0123/ipv6-proxy-pool:latest
     container_name: ipv6-proxy-pool
     restart: unless-stopped
     network_mode: host
-    cap_add:
-      - NET_ADMIN
-      - NET_RAW
-    ulimits:
-      nofile:
-        soft: 1048576
-        hard: 1048576
+    privileged: true
     environment:
-      TZ: ${TZ:-Asia/Shanghai}
-      NETWORK_NAME: ${NETWORK_NAME:-eth0}
-      PORT: ${PORT:-1080}
-      LISTEN: ${LISTEN:-0.0.0.0}
-      MODE: ${MODE:-nic}
-      SELECT: ${SELECT:-hash}
-      PREFIX: ${PREFIX:-}
-      IPV4: ${IPV4:-on}
-      HOSTS: ${HOSTS:-hosts}
-      REMOVE_OLD_IPS: ${REMOVE_OLD_IPS:-n}
-      ADD_IPS: ${ADD_IPS:-y}
-      ADD_IP_COUNT: ${ADD_IP_COUNT:-1000}
-      ANYIPV6_LOCAL_ROUTE: ${ANYIPV6_LOCAL_ROUTE:-y}
-      INTERACTIVE: ${INTERACTIVE:-false}
+      TZ: ${TZ:-Asia/Shanghai}          # 日志时区，默认 Asia/Shanghai
+      NETWORK_NAME: ${NETWORK_NAME:-eth0} # 公网 IPv6 所在网卡，非 eth0 时修改
+      PORT: ${PORT:-1080}               # 默认 1080，可直接改为其他端口
