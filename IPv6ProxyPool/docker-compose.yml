@@ -2,7 +2,8 @@
 # 仅下列三项常需按机器调节：可直接改冒号后的默认值，也可复制 .env.example 为 .env 覆盖；
 # 其余参数已内置镜像默认值：
 #   MODE=nic  SELECT=hash  IPV4=on  LISTEN=0.0.0.0
-#   REMOVE_OLD_IPS=n  ADD_IPS=y  ADD_IP_COUNT=1000
+#   REMOVE_OLD_IPS=y  ADD_IPS=y  ADD_IP_COUNT=50  IP_TTL_HOURS=12  PREFIX_CHECK_INTERVAL=60
+# 守护机制：地址池每 12 小时整池轮换，上游 /64 前缀变化时自动清理旧地址并重建；
 # 权限说明：程序需操作宿主机网卡 IPv6，默认已启用 privileged: true；
 # 如需收敛为最小权限，可改用 cap_add: [NET_ADMIN]（详见 README）。
 # ifox 后台：RelayPoolURL=socks5h://<宿主机局域网IP>:<PORT>，RelayPoolNoAuth=false，
