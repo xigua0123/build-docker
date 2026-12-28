@@ -36,6 +36,7 @@ jobs:
     outputs:
       SHA: ${{ steps.check.outputs.SHA }}
       SHORT: ${{ steps.check.outputs.SHORT }}
+      DATE: ${{ steps.check.outputs.DATE }}
       SKIP_BUILD: ${{ steps.check.outputs.SKIP_BUILD }}
     steps:
       - uses: actions/checkout@v4
@@ -52,6 +53,7 @@ jobs:
           OLD=$(cat "$SHA_FILE" 2>/dev/null || true)
           echo "SHA=$SHA" >> "$GITHUB_OUTPUT"
           echo "SHORT=$SHORT" >> "$GITHUB_OUTPUT"
+          echo "DATE=$(TZ=Asia/Shanghai date +%Y%m%d)" >> "$GITHUB_OUTPUT"
           # 跟踪整个上游 commit（而非仅 server.js + panel.html），避免漏掉其他文件更新
           if [ "${GITHUB_EVENT_NAME}" = "push" ] || [ "$FORCE" = "true" ] || [ "$SHA" != "$OLD" ]; then
             echo "SKIP_BUILD=false" >> "$GITHUB_OUTPUT"
@@ -115,8 +117,7 @@ jobs:
           images: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}
           tags: |
             type=raw,value=latest
-            type=raw,value=upstream-${{ needs.pre-check.outputs.SHORT }}
-            type=sha,format=short
+            type=raw,value=${{ needs.pre-check.outputs.DATE }}
           labels: |
             org.opencontainers.image.title=embyproxy-makkapakka
             org.opencontainers.image.description=MakkaPakka EmbyProxy-VPS built from upstream commit

@@ -29,7 +29,7 @@
 - 定时检查：每天北京时间 14:00（Dirige）、14:10（MakkaPakka）、14:20（IPv6 Proxy Pool），错开以避免并发回写冲突。
 - 触发方式：上游 commit 变化、本组件 `push`、手动运行工作流（可勾选 `force` 强制重打包）。
 - 变更检测：比对上游分支 HEAD 与 `.cache/<组件>_sha.txt`；构建成功后由 `record` job 回写 SHA 并以 `[skip ci]` 提交。
-- 镜像标签：`latest`、`upstream-<上游短 SHA>`、`sha-<短 SHA>`，便于回滚。
+- 镜像标签：`latest`、`YYYYMMDD`（构建当天的北京时间日期，如 `20261228`），按日期便于识别与回滚；此前已推送的 `upstream-*` / `sha-*` 旧标签仍保留在 Docker Hub 上，不再新增。
 - 前置条件：仓库 Settings → Secrets and variables → Actions 中配置 `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN`（Read & Write）。
 
 ## 上游源码备份（backup 分支）

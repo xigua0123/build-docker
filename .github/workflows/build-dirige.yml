@@ -36,6 +36,7 @@ jobs:
     outputs:
       SHA: ${{ steps.check.outputs.SHA }}
       SHORT: ${{ steps.check.outputs.SHORT }}
+      DATE: ${{ steps.check.outputs.DATE }}
       SKIP_BUILD: ${{ steps.check.outputs.SKIP_BUILD }}
     steps:
       - uses: actions/checkout@v4
@@ -52,6 +53,7 @@ jobs:
           OLD=$(cat "$SHA_FILE" 2>/dev/null || true)
           echo "SHA=$SHA" >> "$GITHUB_OUTPUT"
           echo "SHORT=$SHORT" >> "$GITHUB_OUTPUT"
+          echo "DATE=$(TZ=Asia/Shanghai date +%Y%m%d)" >> "$GITHUB_OUTPUT"
           # push 到 main 说明本打包仓库的 Dockerfile/workflow 有改动，需要重建；
           # 定时触发则仅在上游 commit 变化时重建。
           if [ "${GITHUB_EVENT_NAME}" = "push" ] || [ "$FORCE" = "true" ] || [ "$SHA" != "$OLD" ]; then
@@ -100,8 +102,7 @@ jobs:
           images: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}
           tags: |
             type=raw,value=latest
-            type=raw,value=upstream-${{ needs.pre-check.outputs.SHORT }}
-            type=sha,format=short
+            type=raw,value=${{ needs.pre-check.outputs.DATE }}
           labels: |
             org.opencontainers.image.title=embyproxy-dirige
             org.opencontainers.image.description=Dirige EMBY_CF hardened relay (0.3.2-private) built from source
