@@ -1,0 +1,17 @@
+services:
+  jdbot:
+    build: .                      # 本地构建；改用远端镜像时注释掉 build，改用下面的 image
+    # image: <你的DockerHub用户名>/jdbot:latest
+    container_name: jdbot
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Shanghai
+      # 也可用环境变量代替 config.yaml 中的敏感项：
+      # - JDBOT_TG_BOT_TOKEN=123456:ABC
+      # - JDBOT_QL_URL=http://192.168.10.240:5700
+      # - JDBOT_QL_CLIENT_ID=
+      # - JDBOT_QL_CLIENT_SECRET=
+      # - JDBOT_QL_TOKEN=
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro   # 先 copy config.example.yaml config.yaml 填好
+      - ./data:/app/data                    # 轮询 offset 持久化
