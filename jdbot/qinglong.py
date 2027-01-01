@@ -1,6 +1,6 @@
 """青龙面板 OpenAPI 客户端（精简版）：环境变量读写、任务/脚本运行与连通性测试。
 
-请求、认证、401 重试逻辑与 ifox-send / ifox 同源，未做任何行为改动。
+请求、认证、401 重试逻辑与 ifox-send / ifox 同源；新增单个 AsyncClient 复用与显式 aclose()。
 """
 
 from __future__ import annotations
@@ -21,6 +21,20 @@ class QingLongClient:
         self.cfg = cfg
         self._bearer = ""
         self._token_at = 0.0
+        self._http: Any = None
+
+    def _client(self) -> Any:
+        if self._http is None:
+            self._http = new_client(self.proxy, self.timeout)
+        return self._http
+
+    async def aclose(self) -> None:
+        client, self._http = self._http, None
+        if client is not None:
+            try:
+                await client.aclose()
+            except Exception:  # noqa: BLE001
+                pass
 
     @property
     def url(self) -> str:
@@ -73,31 +87,31 @@ class QingLongClient:
                        json_body: Any = None, expect_json: bool = True) -> Any:
         if not self.url:
             raise QingLongError("未配置 QL_URL")
-        async with new_client(self.proxy, self.timeout) as client:
-            token = await self._token(client)
-            headers = {"Authorization": f"Bearer {token}"}
-            for attempt in range(2):
-                try:
-                    resp = await client.request(
-                        method, f"{self.url}{path}", params=params, json=json_body, headers=headers
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    raise QingLongError(f"连接青龙失败：{exc}") from exc
-                if resp.status_code == 401 and not self.static_token and attempt == 0:
-                    token = await self._token(client, force=True)
-                    headers = {"Authorization": f"Bearer {token}"}
-                    continue
-                if resp.status_code >= 400:
-                    raise QingLongError(f"青龙返回 HTTP {resp.status_code}：{resp.text[:160]}")
-                if not expect_json:
-                    return resp.text[:4000]
-                try:
-                    data = resp.json()
-                except ValueError as exc:
-                    raise QingLongError("青龙返回非 JSON 数据") from exc
-                if str(data.get("code", "200")) in {"200", "0"}:
-                    return data.get("data")
-                raise QingLongError(f"青龙接口错误：{data.get('message') or data}")
+        client = self._client()
+        token = await self._token(client)
+        headers = {"Authorization": f"Bearer {token}"}
+        for attempt in range(2):
+            try:
+                resp = await client.request(
+                    method, f"{self.url}{path}", params=params, json=json_body, headers=headers
+                )
+            except Exception as exc:  # noqa: BLE001
+                raise QingLongError(f"连接青龙失败：{exc}") from exc
+            if resp.status_code == 401 and not self.static_token and attempt == 0:
+                token = await self._token(client, force=True)
+                headers = {"Authorization": f"Bearer {token}"}
+                continue
+            if resp.status_code >= 400:
+                raise QingLongError(f"青龙返回 HTTP {resp.status_code}：{resp.text[:160]}")
+            if not expect_json:
+                return resp.text[:4000]
+            try:
+                data = resp.json()
+            except ValueError as exc:
+                raise QingLongError("青龙返回非 JSON 数据") from exc
+            if str(data.get("code", "200")) in {"200", "0"}:
+                return data.get("data")
+            raise QingLongError(f"青龙接口错误：{data.get('message') or data}")
         raise QingLongError("青龙请求失败")
 
     async def test(self) -> tuple[bool, str]:
@@ -109,9 +123,13 @@ class QingLongClient:
             return False, str(exc)
 
     async def run_crons(self, ids: list[int]) -> Any:
-        clean = [int(i) for i in ids if str(i).isdigit() or isinstance(i, int)]
+        clean: list[int] = []
+        for i in ids:
+            s = str(i).strip()
+            if s.isdigit() and int(s) > 0:
+                clean.append(int(s))
         if not clean:
-            raise QingLongError("请提供有效的定时任务 ID")
+            raise QingLongError("请提供有效的定时任务 ID（正整数）")
         return await self._request("PUT", "/open/crons/run", json_body=clean)
 
     async def run_script(self, filename: str, path: str = "") -> Any:

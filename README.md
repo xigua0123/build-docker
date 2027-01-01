@@ -4,18 +4,22 @@ jdbot 项目的长期维护位置：托管于 [xigua0123/build-docker](https://g
 
 极简 Telegram 机器人 → 青龙面板凭据下发工具。从 ifox-send（源自 ifox 本体）拆出，**只保留 Telegram 长轮询渠道与 CK / wskey / jskey 的解析、校验与青龙同步能力**，解析规则与原项目完全一致（`jdbot/jd_common.py` 与原项目逐字节相同）。
 
-仅面向**局域网**使用：无 Web 服务、无数据库、无公网部署要求（Telegram API 出站访问可配代理）。
+仅面向**局域网**使用：无 Web 服务、无数据库、无公网部署要求（Telegram API 出站访问可配代理）。运行环境要求 Python 3.10+。
 
 ## 功能
 
-- Telegram 长轮询收消息（`getUpdates`，offset 持久化到 `data/tg_offset.txt`，重启不丢消息）
-- `TG_OnlyToday: true`（默认开启）：只处理当天（运行机器本地时区 00:00 起）的消息，离线期间积压的旧消息跳过不处理（offset 照常推进，不会重复拉取）
+- Telegram 长轮询收消息（`getUpdates`，offset 原子持久化到 `data/tg_offset.txt`，处理完一条落盘一条）
+- 轮询失败自动退避：网络异常 / API 返回 `ok:false`（token 错误 401、webhook 冲突 409、限流 429 等）指数退避 2s→60s，429 遵循 `retry_after`，不会空转刷请求
+- 启动自检：`getMe` 校验 token 与代理连通性（失败直接退出并提示），`deleteWebhook` 清理已有 webhook 避免 `getUpdates` 409
+- `TG_OnlyToday: true`（默认开启）：只处理当天（运行机器本地时区 00:00 起）的消息，离线期间积压的旧消息跳过不处理（offset 照常推进，不会重复拉取）。设为 `false` 时首次启动会处理 Telegram 保留的约 24 小时历史消息
+- 白名单 `TG_AllowedUsers`：支持 Telegram 数字用户 ID 或用户名（可带 `@`，忽略大小写），逗号分隔；`@all` / `*` 允许所有人；留空 = 拒绝所有人（启动校验报错）。白名单外用户默认静默丢弃（仅记日志），可用 `TG_ReplyUnauthorized: true` 打开“无权访问”提示回复
+- 指令只有 `/ck`：支持群聊 `/ck@机器人名 <内容>`、行首 `@机器人 /ck <内容>`，也支持 `/ck` 后直接换行粘贴多行凭据；解析凭据写入青龙，**成功入库后自动运行青龙内指定定时任务或脚本**（`CK_RunCronIDs` / `CK_RunScript` 配置）；入库摘要与联动执行结果（含失败原因）会一起回复，联动失败不会掩盖入库结果
+- 直接发送凭据文本 / JSON（不含 `/ck` 前缀）也会入库但不触发联动任务；群聊里的非凭据闲聊不回复，避免刷屏
 - 收到的文本 / JSON 按 ifox 同源规则解析 CK / wskey / jskey，自动写入青龙环境变量：
   - CK → `JD_COOKIE`（值 `pt_key=..;pt_pin=<urlencoded>;`）
   - **wskey / jskey 统一写完整文本** → `JD_WSCK`（`pin=..;wskey=..;` 或 `pin=..;jskey=..;`）
-  - 按 pin 匹配已有环境变量，命中更新、未命中新增，不产生重复
-- 指令只有 `/ck`：解析凭据写入青龙，**成功入库后自动运行青龙内指定定时任务或脚本**（`CK_RunCronIDs` / `CK_RunScript` 配置）；直接发送凭据文本也会入库但不触发联动任务
-- 日志脱敏：`pt_key` / `wskey` / `jskey` 自动打码，只保留 pin
+  - 按 pin 匹配已有环境变量，命中更新（并置为启用 `status=0`）、未命中新增，不产生重复；旧版只存裸 token 的 `JD_WSCK` 也会按 token 相等识别更新为完整文本
+- 日志脱敏：`pt_key` / `wskey` / `jskey` 自动打码（普通 `key=value` 与 JSON `"key":"value"` 两种写法均覆盖），只保留 pin
 
 ## 解析规则（与 ifox 完全一致）
 
@@ -32,13 +36,13 @@ jdbot 项目的长期维护位置：托管于 [xigua0123/build-docker](https://g
 git clone -b jdbot https://github.com/xigua0123/build-docker.git   # 或直接使用本地目录
 cd build-docker
 pip install -r requirements.txt
-copy config.example.yaml config.yaml   # 填写 TG_BotToken、QL_URL、QL_ClientID/Secret（或 QL_Token）
+copy config.example.yaml config.yaml   # 填写 TG_BotToken、TG_AllowedUsers、QL_URL、QL_ClientID/Secret（或 QL_Token）
 python main.py
 ```
 
-在 Telegram 中给机器人发消息即可：直接粘贴 wskey / CK 文本或 JSON 自动入库；`/ck <内容>` 入库成功后还会联动运行配置的任务/脚本。
+在 Telegram 中给机器人发消息即可：直接粘贴 wskey / CK 文本或 JSON 自动入库；`/ck <内容>` 入库成功后还会联动运行配置的任务/脚本。处理结果会回复到发起会话（含 pin 与环境变量名），建议在私聊中发送凭据，避免在群聊暴露。
 
-环境变量覆盖（可选）：`JDBOT_TG_BOT_TOKEN` / `JDBOT_QL_URL` / `JDBOT_QL_CLIENT_ID` / `JDBOT_QL_CLIENT_SECRET` / `JDBOT_QL_TOKEN`；配置文件路径可用 `JDBOT_CONFIG` 指定。
+环境变量覆盖（可选）：`JDBOT_TG_BOT_TOKEN` / `JDBOT_TG_ALLOWED_USERS` / `JDBOT_QL_URL` / `JDBOT_QL_CLIENT_ID` / `JDBOT_QL_CLIENT_SECRET` / `JDBOT_QL_TOKEN`；配置文件路径可用 `JDBOT_CONFIG` 指定；运行数据目录可用 `JDBOT_DATA_DIR` 指定（默认项目下 `data/`）。
 
 ### 代理（Alpine 等无法直连 Telegram 的环境）
 
@@ -47,6 +51,8 @@ python main.py
 - `http://host:port` / `https://host:port`
 - `socks5://host:port`（`socks5h://` 会被自动转换为 `socks5://`，与原项目行为一致）
 
+启动时会用 `getMe` 实际走一遍代理验证连通性，失败会打印原因并以退出码 1 退出。
+
 ## 青龙权限
 
 青龙「系统设置 → 应用设置」创建应用：
@@ -54,22 +60,29 @@ python main.py
 - 只入库凭据：勾选 **envs** 权限即可
 - 需要 `/ck` 联动运行任务/脚本：额外勾选 **crons** / **scripts** 权限
 
+## 运行与消息可靠性说明
+
+- 每条 Telegram update 处理完成后，offset 以“临时文件 + 原子替换”写入 `data/tg_offset.txt`（at-least-once）；正常重启不会漏消息。极端情况下处理中崩溃、该条 update 会重放，凭据入库幂等，但 `/ck` 联动任务可能重复触发一次
+- offset 文件损坏/丢失时按 0 处理，会重新拉取 Telegram 保留的近期更新（默认 `TG_OnlyToday: true` 会跳过当天之前的旧消息）
+- `/ck` 入库成功的判定是“所有解析出的条目都写入成功”，存在失败条目时不触发联动任务
+- 启动时青龙连通性检查失败**不会阻止**机器人启动（会打印 ERROR 日志），收到凭据时再返回具体青龙错误
+
 ## 目录结构
 
 ```
 jdbot/
-├── main.py               # 入口：校验配置 → 测青龙连通性 → 长轮询
+├── main.py               # 入口：校验配置 → Telegram 连通性检查 → 青龙测试 → 长轮询
 ├── config.example.yaml   # 配置示例（复制为 config.yaml）
 ├── requirements.txt
 └── jdbot/
-    ├── config.py         # YAML 配置加载与环境变量覆盖
-    ├── telegram.py       # Telegram 长轮询渠道（与 ifox-send 同源精简）
+    ├── config.py         # YAML 配置加载、环境变量覆盖、数值钳制与未知键检测
+    ├── telegram.py       # Telegram 长轮询渠道（退避、启动检查、原子 offset、连接复用）
     ├── bot.py            # 白名单 + /ck 指令 + 凭据识别入口 + 联动任务
-    ├── credentials.py    # CK/wskey/jskey → 青龙下发（解析同源；wskey 写完整文本）
+    ├── credentials.py    # CK/wskey/jskey → 青龙下发（解析同源；wskey 写完整文本；脱敏含 JSON）
     ├── qinglong.py       # 青龙 OpenAPI 客户端（envs / crons run / scripts run / test）
     ├── jd_common.py      # 解析规则（与 ifox-send / ifox 逐字节一致）
     ├── http.py           # httpx 客户端工厂（原样保留）
-    └── security.py       # 白名单判定
+    └── security.py       # 白名单判定（数字 ID / 用户名 / @all）
 ```
 
 ## 与原项目的差异（按需求精简/调整）
@@ -79,3 +92,4 @@ jdbot/
 - **下发调整（应用户要求，与原项目不同）**：wskey 也写完整 `pin=..;wskey=..;` 文本（原项目普通 wskey 只写 token）
 - **已移除 AutoConvertWskey**（GenToken 换 CK）及 H5ST 签名相关代码；`jd_wskey.py` / `h5st.py` 不再保留
 - 消息不落库，仅输出脱敏日志；轮询 offset 存文本文件
+- 新增：启动 `getMe`/`deleteWebhook` 检查、轮询失败退避（含 429 `retry_after`）、用户名白名单、`/ck@bot` 与多行 `/ck` 支持、JSON 凭据日志脱敏、更新环境变量时置为启用、`TG_ReplyUnauthorized` 开关、`JDBOT_TG_ALLOWED_USERS` / `JDBOT_DATA_DIR`
