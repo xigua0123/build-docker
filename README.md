@@ -9,7 +9,6 @@
 | `IPv6ProxyPool/` | IPv6 SOCKS5 代理池，适配 ifox 按 PIN 固定出口 | `xigua0123/ipv6-proxy-pool` |
 | `Dirige/Dockerfile` | Dirige `EMBY_CF` 的 `relay/` 加固版（0.3.2-private） | `xigua0123/embyproxy-dirige` |
 | `MakkaPakka/Dockerfile` | MakkaPakka `EmbyProxy-VPS` | `xigua0123/embyproxy-makkapakka` |
-| `jdbot/` | Telegram 机器人 → 青龙凭据下发（自有代码，无上游；wskey 解析规则与 ifox 同源） | `xigua0123/jdbot` |
 | `.github/workflows/build-*.yml` | 各组件独立的检查、构建、推送工作流 | — |
 | `.github/workflows/backup-upstream.yml` | 上游源码归档备份工作流，维护 `backup` 分支 | — |
 | `.cache/*_sha.txt` | 上游已构建 commit SHA 记录（**必须纳入版本控制**） | — |
@@ -134,4 +133,3 @@ ifox 将京东 PIN 作为 SOCKS5 用户名发送，`select=hash` 使同一 PIN �
 
 - **Dirige**：由上游 `relay/` 源码静态编译，首次启动自动生成 0600 权限的 `/etc/emby-relay/config.json` 与随机密钥；配置目录建议挂载持久化卷。
 - **MakkaPakka**：以非 root `node` 用户运行，仅 `/app/data` 可写；首次启动会生成默认 `adminToken: changeme_please`，部署后请立即修改。
-- **jdbot**：Telegram 长轮询接收 CK / wskey / jskey，按 ifox 同源规则写入青龙 `JD_COOKIE` / `JD_WSCK`；`/ck` 成功入库后可联动运行青龙指定任务/脚本。部署方式、配置项与规则详见 [`jdbot/README.md`](jdbot/README.md)。
