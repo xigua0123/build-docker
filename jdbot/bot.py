@@ -1,24 +1,27 @@
-"""入站消息处理：白名单校验 + 凭据识别 + 青龙下发 + /ck 联动运行任务。
+"""入站消息处理：白名单、凭据入库、/cron 置顶任务按钮、无 pin 凭据选择覆盖。
 
-指令只保留 /ck（精简自 ifox-send commands.py）：
-  /ck <内容>  按 ifox 规则解析 CK / wskey / jskey 并写入青龙；
-              所有条目都写入成功后，联动运行 data/Config.yaml 配置的青龙定时任务（CK_RunCronIDs）
-              或脚本（CK_RunScript [+ CK_RunScriptPath]）。
-直接发送凭据文本 / JSON（不含 /ck 前缀）同样自动入库，但不触发联动任务。
+回复策略（仅三类）：
+* 入库成功汇总「青龙凭据处理完成：...」；
+* 青龙接口失败 / 按钮失效的简短错误；
+* 白名单外用户提示（仅 TG_ReplyUnauthorized=true 时）。
+其余闲聊、无法识别的凭据一律静默。
 """
 
 from __future__ import annotations
 
 import logging
+import secrets
+import time
+from dataclasses import dataclass
 from typing import Any
 
 from .credentials import (
-    ingest_to_qinglong, jskey_keywords_from_cfg, mask_secret_text, parse_credentials,
-    summarize_ingest,
+    build_replacement_value, detect_bare_tokens, ingest_to_qinglong,
+    jskey_keywords_from_cfg, mask_secret_text, parse_credentials, summarize_ingest,
 )
-from .qinglong import QingLongClient, QingLongError, parse_cron_ids
+from .qinglong import QingLongClient, QingLongError
 from .security import senders_allowed
-from .telegram import InboundMessage
+from .telegram import CallbackQuery, InboundMessage
 
 log = logging.getLogger("jdbot.bot")
 
@@ -27,33 +30,28 @@ QL_NOT_CONFIGURED_TEXT = (
     "青龙面板尚未配置：请在 data/Config.yaml 填写 QL_URL 及 "
     "QL_ClientID/QL_ClientSecret（或 QL_Token）。"
 )
+PENDING_TTL = 600  # 无 pin 凭据按钮有效期（秒）
 
 
-def help_text(cfg: Any) -> str:
-    ck_env = str(cfg.get("QL_CKEnvName") or "JD_COOKIE")
-    wsk_env = str(cfg.get("QL_WSCKEnvName") or "JD_WSCK")
-    kws = jskey_keywords_from_cfg(cfg)
-    kw_desc = "|".join(kws) if kws else "未配置"
-    return (
-        "jdbot · 青龙凭据下发\n"
-        "/ck <内容> 解析 CK / wskey / jskey 写入青龙，成功后自动运行指定任务/脚本\n"
-        "直接发送 CK / wskey / jskey 文本或 JSON（含多条）也会自动写入青龙\n"
-        f"wskey 命中关键字（WSKEY_JSKEY_KEYWORDS：{kw_desc}）或写作 jskey= 时，"
-        "统一改写为 pin=xxx;jskey=xxx;\n"
-        f"环境变量名：{ck_env}（CK）/ {wsk_env}（wskey、jskey），可在 data/Config.yaml 修改"
-    )
+@dataclass
+class _Pending:
+    kind: str
+    token: str
+    keyword_hit: bool
+    user_id: str
+    created_at: float
+
+
+def _button_text(text: str, limit: int = 60) -> str:
+    s = " ".join(str(text or "").split())
+    return s if len(s) <= limit else s[: limit - 1] + "…"
 
 
 def parse_command(text: str) -> tuple[str, str]:
-    """把原始消息解析为 (action, arg)。
-
-    * 支持群聊 ``@机器人`` 前缀（``@bot /ck ...``）与命令后缀（``/ck@bot ...``）；
-    * 按任意空白切分，支持 ``/ck`` 后直接换行粘贴多行凭据。
-    """
+    """只识别 ``/cron``；其余消息返回 (``plain``, 原文)。支持 @机器人 前缀/后缀。"""
     raw = str(text or "").strip()
     if not raw:
         return "", ""
-    # 群聊中 @机器人 前缀
     if raw.startswith("@"):
         parts = raw.split(None, 1)
         raw = parts[1].strip() if len(parts) > 1 else ""
@@ -63,99 +61,224 @@ def parse_command(text: str) -> tuple[str, str]:
     head = parts[0].lower()
     rest = parts[1].strip() if len(parts) > 1 else ""
     cmd = head[1:] if head.startswith("/") else head
-    cmd = cmd.split("@", 1)[0]      # /ck@mybot → ck
-    if cmd == "ck":
-        return "ck", rest
+    cmd = cmd.split("@", 1)[0]
+    if cmd == "cron":
+        return "cron", rest
     return "plain", raw
 
 
 class BotHandler:
-    def __init__(self, cfg: Any, send: Any):
+    def __init__(self, cfg: Any, bot: Any):
         self.cfg = cfg
-        self._send = send  # async send(text, *, chat_id) -> bool
+        self._bot = bot
+        self._pending: dict[str, _Pending] = {}
 
-    def allowed(self, msg: InboundMessage) -> bool:
+    def allowed(self, msg: InboundMessage | CallbackQuery) -> bool:
         return senders_allowed([msg.user_id, msg.username], self.cfg.get("TG_AllowedUsers"))
 
+    def _prune_pending(self) -> None:
+        now = time.time()
+        for nonce, p in list(self._pending.items()):
+            if now - p.created_at > PENDING_TTL:
+                self._pending.pop(nonce, None)
+
+    async def _error_reply(self, chat_id: str, thread_id: str, text: str) -> None:
+        await self._bot.send(text, chat_id=chat_id, message_thread_id=thread_id)
+
     async def handle(self, msg: InboundMessage) -> None:
+        self._prune_pending()
         if not self.allowed(msg):
             log.warning("拒绝白名单外用户 %s（id=%s）：%s",
                         msg.sender_name or msg.username or "-", msg.user_id,
                         mask_secret_text(msg.text)[:500])
-            # 默认静默丢弃，避免向陌生人/群聊暴露机器人；可用 TG_ReplyUnauthorized 打开提示回复
             if self.cfg.get("TG_ReplyUnauthorized"):
-                await self._send(UNAUTHORIZED_TEXT, chat_id=msg.chat_id,
-                                 message_thread_id=msg.message_thread_id)
+                await self._bot.send(UNAUTHORIZED_TEXT, chat_id=msg.chat_id,
+                                     message_thread_id=msg.message_thread_id)
             return
-        action, arg = parse_command(msg.text)
+        action, _arg = parse_command(msg.text)
         log.info("收到消息 user=%s action=%s content=%s", msg.user_id, action,
                  mask_secret_text(msg.text)[:500])
         try:
-            reply = await self._execute(action, arg, msg)
-            status = "ok"
+            if action == "cron":
+                await self._handle_cron(msg)
+            else:
+                await self._handle_message(msg)
         except QingLongError as exc:
-            reply = f"青龙执行失败：{exc}"
-            status = "error"
+            await self._error_reply(msg.chat_id, msg.message_thread_id, f"青龙执行失败：{exc}")
         except Exception as exc:  # noqa: BLE001
             log.exception("处理入站消息异常")
-            reply = f"处理失败：{exc}"
-            status = "error"
-        if reply:
-            log.info("回复 user=%s action=%s status=%s reply=%s", msg.user_id, action, status,
-                     mask_secret_text(reply)[:500])
-            await self._send(reply, chat_id=msg.chat_id,
-                             message_thread_id=msg.message_thread_id)
+            await self._error_reply(msg.chat_id, msg.message_thread_id, f"处理失败：{exc}")
 
-    async def _run_linked(self, ql: QingLongClient) -> list[str]:
-        """/ck 成功入库后联动运行青龙任务 / 脚本（逐项捕获错误，不影响入库摘要）。"""
-        out: list[str] = []
-        ids, bad = parse_cron_ids(self.cfg.get("CK_RunCronIDs"))
-        if bad:
-            out.append(f"CK_RunCronIDs 忽略非法值：{', '.join(bad)}")
-        if ids:
-            action = f"已触发定时任务 {ids}"
-            try:
-                out.append(ql.format_result(action, await ql.run_crons(ids)))
-            except QingLongError as exc:
-                out.append(f"{action}：失败 - {exc}")
-        script = str(self.cfg.get("CK_RunScript") or "").strip()
-        if script:
-            action = f"已触发脚本 {script}"
-            try:
-                out.append(ql.format_result(
-                    action,
-                    await ql.run_script(script, str(self.cfg.get("CK_RunScriptPath") or "").strip()),
-                ))
-            except QingLongError as exc:
-                out.append(f"{action}：失败 - {exc}")
-        return out
+    async def _handle_message(self, msg: InboundMessage) -> None:
+        kws = jskey_keywords_from_cfg(self.cfg)
+        creds = parse_credentials(msg.text, keywords=kws)
+        bare = [] if creds else detect_bare_tokens(msg.text)
+        if not creds and not bare:
+            return  # 闲聊、无法识别的文本：静默
 
-    async def _execute(self, action: str, arg: str, msg: InboundMessage) -> str:
         ql = QingLongClient(self.cfg)
         try:
-            if action == "ck":
-                if not arg:
-                    return ("用法：/ck pt_pin=..;pt_key=..; 或 /ck pin=..;wskey=..; 或 /ck <JSON>；"
-                            "成功入库后自动运行青龙指定任务/脚本（见 data/Config.yaml）")
-                if not ql.configured:
-                    return QL_NOT_CONFIGURED_TEXT
-                summary = await ingest_to_qinglong(self.cfg, arg, client=ql)
-                if summary.get("empty"):
-                    return "未识别到有效的 CK / wskey / jskey"
-                lines = [summarize_ingest(summary)]
-                if not summary.get("failed"):
-                    lines.extend(await self._run_linked(ql))
-                return "\n".join(lines)[:4000]
-            # 普通消息：按 ifox 的 CK / wskey / jskey 规则识别，含凭据则入库（不触发联动任务）
-            creds = parse_credentials(arg, keywords=jskey_keywords_from_cfg(self.cfg))
+            if not ql.configured:
+                await self._error_reply(msg.chat_id, msg.message_thread_id, QL_NOT_CONFIGURED_TEXT)
+                return
             if creds:
-                if not ql.configured:
-                    return QL_NOT_CONFIGURED_TEXT
-                summary = await ingest_to_qinglong(self.cfg, arg, entries=creds, client=ql)
-                return summarize_ingest(summary)
-            # 群聊中的非凭据闲聊不回复帮助，避免刷屏；私聊回复帮助
-            if msg.chat_type and msg.chat_type != "private":
-                return ""
-            return help_text(self.cfg)
+                summary = await ingest_to_qinglong(self.cfg, msg.text, entries=creds, client=ql)
+                reply = summarize_ingest(summary)
+                if reply:
+                    await self._bot.send(reply, chat_id=msg.chat_id,
+                                         message_thread_id=msg.message_thread_id)
+                return
+            await self._show_pick_buttons(ql, msg, bare, kws)
+        finally:
+            await ql.aclose()
+
+    async def _handle_cron(self, msg: InboundMessage) -> None:
+        ql = QingLongClient(self.cfg)
+        try:
+            if not ql.configured:
+                await self._error_reply(msg.chat_id, msg.message_thread_id, QL_NOT_CONFIGURED_TEXT)
+                return
+            crons = await ql.list_crons()
+            pinned = [c for c in crons
+                      if str(c.get("id") or "").isdecimal()
+                      and (int(c.get("isPinned") or 0) == 1 or c.get("isPinned") is True)]
+            if not pinned:
+                await self._error_reply(msg.chat_id, msg.message_thread_id, "青龙没有置顶任务")
+                return
+            rows = [[{"text": _button_text(c.get("name") or f"任务 {c.get('id')}"),
+                      "callback_data": f"cron:{int(c['id'])}"}] for c in pinned]
+            await self._bot.send("选择要运行的青龙置顶任务：", chat_id=msg.chat_id,
+                                 message_thread_id=msg.message_thread_id,
+                                 reply_markup={"inline_keyboard": rows})
+        finally:
+            await ql.aclose()
+
+    async def _show_pick_buttons(self, ql: QingLongClient, msg: InboundMessage,
+                                 bare: list[dict[str, str]], kws: list[str]) -> None:
+        """无 pin 凭据：列出对应青龙变量按钮，点击后仅替换 token 值。"""
+        text_low = msg.text.lower()
+        keyword_hit = any(kw.lower() in text_low for kw in kws) if kws else False
+        ck_name = str(self.cfg.get("QL_CKEnvName") or "JD_COOKIE")
+        wsk_name = str(self.cfg.get("QL_WSCKEnvName") or "JD_WSCK")
+        by_kind: dict[str, list[str]] = {"ck": [], "wskey": []}
+        for item in bare:
+            if item["kind"] in by_kind and item["token"] not in by_kind[item["kind"]]:
+                by_kind[item["kind"]].append(item["token"])
+
+        sections: list[str] = []
+        rows: list[list[dict[str, str]]] = []
+        nonce_map: dict[tuple[str, str], str] = {}
+
+        for kind, var_name in (("ck", ck_name), ("wskey", wsk_name)):
+            tokens = by_kind[kind]
+            if not tokens:
+                continue
+            envs = await ql.list_envs(var_name)
+            if not envs:
+                sections.append(f"青龙没有 {var_name} 变量可供覆盖")
+                continue
+            sections.append(f"请选择要覆盖的 {var_name} 变量：")
+            for token in tokens:
+                key = (kind, token)
+                nonce = nonce_map.get(key)
+                if not nonce:
+                    nonce = secrets.token_hex(4)
+                    nonce_map[key] = nonce
+                    self._pending[nonce] = _Pending(
+                        kind=kind, token=token, keyword_hit=keyword_hit,
+                        user_id=msg.user_id, created_at=time.time(),
+                    )
+                for env in envs:
+                    env_id = env.get("id")
+                    if env_id is None:
+                        continue
+                    label = str(env.get("remarks") or var_name)
+                    rows.append([{"text": _button_text(f"{label} #{env_id}"),
+                                  "callback_data": f"pick:{nonce}:{env_id}"}])
+            if len(rows) >= 100:
+                await self._bot.send("\n".join(sections), chat_id=msg.chat_id,
+                                     message_thread_id=msg.message_thread_id,
+                                     reply_markup={"inline_keyboard": rows[:100]})
+                sections, rows = [], []
+        if sections or rows:
+            await self._bot.send("\n".join(sections) or "请选择要覆盖的变量：",
+                                 chat_id=msg.chat_id, message_thread_id=msg.message_thread_id,
+                                 reply_markup={"inline_keyboard": rows} if rows else None)
+
+    async def handle_callback(self, cb: CallbackQuery) -> None:
+        self._prune_pending()
+        if not self.allowed(cb):
+            log.warning("拒绝白名单外按钮用户 id=%s", cb.user_id)
+            if self.cfg.get("TG_ReplyUnauthorized"):
+                await self._bot.answer_callback_query(cb.id, UNAUTHORIZED_TEXT)
+            return
+        await self._bot.answer_callback_query(cb.id)
+        try:
+            if cb.data.startswith("cron:"):
+                await self._cb_cron(cb)
+            elif cb.data.startswith("pick:"):
+                await self._cb_pick(cb)
+            else:
+                log.warning("未知按钮回调数据：%s", cb.data[:80])
+        except QingLongError as exc:
+            await self._bot.edit_message_text(cb.chat_id, cb.message_id, f"青龙执行失败：{exc}")
+        except Exception as exc:  # noqa: BLE001
+            log.exception("处理按钮回调异常")
+            await self._bot.edit_message_text(cb.chat_id, cb.message_id, f"处理失败：{exc}")
+
+    async def _cb_cron(self, cb: CallbackQuery) -> None:
+        cron_id = cb.data.split(":", 1)[1]
+        if not cron_id.isdecimal() or int(cron_id) <= 0:
+            await self._bot.edit_message_text(cb.chat_id, cb.message_id, "按钮已失效，请重新发送 /cron")
+            return
+        ql = QingLongClient(self.cfg)
+        try:
+            if not ql.configured:
+                raise QingLongError("青龙未配置")
+            crons = await ql.list_crons()
+            name = next((str(c.get("name") or "") for c in crons
+                         if str(c.get("id")) == cron_id), "")
+            await ql.run_crons([int(cron_id)])
+            await self._bot.edit_message_text(cb.chat_id, cb.message_id,
+                                              f"已触发任务 {name or f'任务 {cron_id}'}")
+        finally:
+            await ql.aclose()
+
+    async def _cb_pick(self, cb: CallbackQuery) -> None:
+        parts = cb.data.split(":")
+        if len(parts) != 3 or not parts[2].isdecimal():
+            await self._bot.edit_message_text(cb.chat_id, cb.message_id, "按钮已失效，请重新发送凭据")
+            return
+        nonce, env_id = parts[1], int(parts[2])
+        pending = self._pending.pop(nonce, None)
+        if pending is None or pending.user_id != cb.user_id:
+            await self._bot.edit_message_text(cb.chat_id, cb.message_id, "按钮已过期，请重新发送凭据")
+            return
+        var_name = (str(self.cfg.get("QL_CKEnvName") or "JD_COOKIE") if pending.kind == "ck"
+                    else str(self.cfg.get("QL_WSCKEnvName") or "JD_WSCK"))
+        ql = QingLongClient(self.cfg)
+        try:
+            if not ql.configured:
+                raise QingLongError("青龙未配置")
+            envs = await ql.list_envs(var_name)
+            env = next((e for e in envs if str(e.get("id")) == str(env_id)), None)
+            if env is None:
+                raise QingLongError("所选变量不存在")
+            try:
+                new_value, pin = build_replacement_value(env, pending.kind, pending.token,
+                                                         pending.keyword_hit)
+            except ValueError as exc:
+                await self._bot.edit_message_text(cb.chat_id, cb.message_id, str(exc))
+                return
+            await ql.update_env(env_id, var_name, new_value)
+            if str(env.get("status") or 0) != "0":
+                try:
+                    await ql.enable_envs([env_id])
+                except QingLongError as exc:
+                    raise QingLongError(f"值已更新，但启用失败：{exc}") from exc
+            kind_desc = "CK" if pending.kind == "ck" else (
+                "jskey" if "jskey=" in new_value else "wskey")
+            reply = summarize_ingest({"items": [{"pin": pin, "msg": f"更新 {var_name}（{kind_desc}）"}]})
+            await self._bot.edit_message_text(cb.chat_id, cb.message_id, reply)
         finally:
             await ql.aclose()

@@ -22,8 +22,3 @@ QL_Proxy: ""                # 访问青龙的代理，留空直连
 QL_Timeout: 15              # 青龙请求超时（秒，2–120）
 QL_CKEnvName: "JD_COOKIE"   # CK 写入的环境变量名
 QL_WSCKEnvName: "JD_WSCK"   # wskey / jskey 写入的环境变量名
-
-# ── /ck 入库成功后联动运行（均可留空） ──
-CK_RunCronIDs: ""           # 定时任务 ID，逗号分隔，如 "1,2"
-CK_RunScript: ""            # 脚本文件名，如 "jd_ck.js"
-CK_RunScriptPath: ""        # 脚本所在目录（可选，默认青龙 scripts 根目录）

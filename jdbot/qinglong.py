@@ -155,6 +155,10 @@ class QingLongClient:
         except QingLongError as exc:
             return False, str(exc)
 
+    async def list_crons(self) -> list[dict[str, Any]]:
+        data = await self._request("GET", "/open/crons")
+        return [c for c in data if isinstance(c, dict)] if isinstance(data, list) else []
+
     async def run_crons(self, ids: Any) -> Any:
         clean, _bad = parse_cron_ids(ids)
         if not clean:

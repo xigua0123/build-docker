@@ -20,6 +20,9 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
 )
+# httpx 的 INFO 请求日志会打印完整 URL（含 Telegram bot token），关闭以免泄露令牌并减少日志量
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 log = logging.getLogger("jdbot.main")
 
 
@@ -55,7 +58,7 @@ def main() -> None:
 
     ddir = data_dir()
     bot = TelegramBot(cfg, ddir / "tg_offset.txt")
-    handler = BotHandler(cfg, bot.send)
+    handler = BotHandler(cfg, bot)
 
     async def run() -> None:
         ok, msg = await bot.check_connection()
@@ -78,7 +81,7 @@ def main() -> None:
 
         print("Telegram 长轮询已启动，按 Ctrl+C 退出。", flush=True)
         try:
-            await bot.poll(handler.handle)
+            await bot.poll(handler.handle, handler.handle_callback)
         finally:
             await bot.aclose()
 

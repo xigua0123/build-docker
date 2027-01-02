@@ -45,6 +45,17 @@ class InboundMessage:
     message_thread_id: str = ""
 
 
+@dataclass
+class CallbackQuery:
+    id: str
+    data: str
+    user_id: str
+    username: str
+    chat_id: str
+    message_id: str
+    message_thread_id: str = ""
+
+
 class TelegramBot:
     def __init__(self, cfg: Config, offset_file: str | Path):
         self.cfg = cfg
@@ -154,15 +165,15 @@ class TelegramBot:
         now = datetime.now()
         return int(now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
 
-    async def poll(self, on_message: Any) -> None:
+    async def poll(self, on_message: Any, on_callback: Any = None) -> None:
         """公开入口：维护 running 状态并执行长轮询循环。"""
         self.running = True
         try:
-            await self._poll(on_message)
+            await self._poll(on_message, on_callback)
         finally:
             self.running = False
 
-    async def _poll(self, on_message: Any) -> None:
+    async def _poll(self, on_message: Any, on_callback: Any = None) -> None:
         offset = self._load_offset()
         backoff = 2.0
         while self.running:
@@ -170,7 +181,7 @@ class TelegramBot:
                 data = await self.api("getUpdates", {
                     "offset": offset,
                     "timeout": self.poll_timeout,
-                    "allowed_updates": ["message"],
+                    "allowed_updates": ["message", "callback_query"],
                 })
             except asyncio.CancelledError:
                 raise
@@ -217,6 +228,32 @@ class TelegramBot:
                         msg_date = int(raw_date or 0)
                     except (TypeError, ValueError):
                         msg_date = 0
+                    cb_raw = upd.get("callback_query")
+                    if isinstance(cb_raw, dict) and cb_raw.get("data") and on_callback is not None:
+                        cb_from = cb_raw.get("from")
+                        cb_from = cb_from if isinstance(cb_from, dict) else {}
+                        cb_msg = cb_raw.get("message")
+                        cb_msg = cb_msg if isinstance(cb_msg, dict) else {}
+                        cb_chat = cb_msg.get("chat")
+                        cb_chat = cb_chat if isinstance(cb_chat, dict) else {}
+                        cb = CallbackQuery(
+                            id=str(cb_raw.get("id") or ""),
+                            data=str(cb_raw.get("data") or ""),
+                            user_id=str(cb_from.get("id") or ""),
+                            username=str(cb_from.get("username") or ""),
+                            chat_id=str(cb_chat.get("id") or ""),
+                            message_id=str(cb_msg.get("message_id") or ""),
+                            message_thread_id=str(cb_msg.get("message_thread_id") or ""),
+                        )
+                        try:
+                            await on_callback(cb)
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:  # noqa: BLE001
+                            log.exception("处理按钮回调异常（该消息不再重试）")
+                        offset = new_offset
+                        self._save_offset(offset)
+                        continue
                     text = str(msg.get("text") or "").strip()
                     if not text:
                         pass  # 非文本消息：仅推进 offset
@@ -250,22 +287,53 @@ class TelegramBot:
                 offset = new_offset
                 self._save_offset(offset)
 
-    async def send(self, text: str, *, chat_id: str, message_thread_id: str = "") -> bool:
+    async def send(self, text: str, *, chat_id: str, message_thread_id: str = "",
+                   reply_markup: dict[str, Any] | None = None) -> bool:
         cid = str(chat_id or "").strip()
         if not cid:
             log.warning("Telegram 发送失败：缺少 chat_id")
             return False
         body = str(text or "").strip()[:4000]
-        if not body:
+        if not body and reply_markup is None:
             return True
         payload: dict[str, Any] = {"chat_id": cid, "text": body,
                                    "disable_web_page_preview": True}
         tid = str(message_thread_id or "").strip()
         if tid.isdecimal() and int(tid) > 0:
             payload["message_thread_id"] = int(tid)
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
         try:
             await self.api("sendMessage", payload, timeout=20.0)
             return True
         except TelegramError as exc:
             log.warning("Telegram 回复失败：%s", exc)
+            return False
+
+    async def edit_message_text(self, chat_id: str, message_id: str, text: str) -> bool:
+        if not chat_id or not message_id:
+            return False
+        try:
+            await self.api("editMessageText", {
+                "chat_id": chat_id, "message_id": message_id,
+                "text": str(text or "").strip()[:4000],
+                "disable_web_page_preview": True,
+            }, timeout=20.0)
+            return True
+        except TelegramError as exc:
+            log.warning("Telegram 编辑消息失败：%s", exc)
+            return False
+
+    async def answer_callback_query(self, callback_id: str, text: str = "") -> bool:
+        if not callback_id:
+            return False
+        payload: dict[str, Any] = {"callback_query_id": callback_id}
+        if text:
+            payload["text"] = str(text)[:200]
+            payload["show_alert"] = False
+        try:
+            await self.api("answerCallbackQuery", payload, timeout=20.0)
+            return True
+        except TelegramError as exc:
+            log.warning("Telegram 回调应答失败：%s", exc)
             return False

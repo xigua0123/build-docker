@@ -16,12 +16,13 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
 from .jd_common import (
-    cookie_dict, decode_pin, extract_entries, extract_json_entries, format_wsck,
-    normalize_ck, parse_jskey_keywords, parse_wsck_text,
+    TOKEN_RE, build_ck, cookie_dict, decode_pin, extract_entries, extract_json_entries,
+    format_wsck, normalize_ck, parse_jskey_keywords, parse_wsck_text,
 )
 from .qinglong import QingLongClient, QingLongError
 
@@ -42,6 +43,86 @@ def mask_secret_text(text: Any) -> str:
         return f"{m.group('pre')}{masked}"
 
     return MASK_RE.sub(_sub, str(text or ""))
+
+
+def detect_bare_tokens(text: str) -> list[dict[str, str]]:
+    """检测未配对 pin 的 pt_key / wskey / jskey 令牌（用于按钮选择覆盖变量）。
+
+    只返回键名与长度合规的令牌；whwswswws / unionwsws / sdtoken / guid 等噪声自动忽略。
+    """
+    text = str(text or "")
+    out: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def add(kind: str, token: str, key_name: str = "") -> None:
+        token = str(token or "").strip()
+        if len(token) < 20:
+            return
+        key = (kind, token)
+        if key in seen:
+            return
+        seen.add(key)
+        out.append({"kind": kind, "token": token, "key_name": key_name or kind})
+
+    for m in TOKEN_RE.finditer(text):
+        k = m.group("k").lower()
+        if k == "pt_key":
+            add("ck", m.group("v"), "pt_key")
+        elif k in {"wskey", "jskey"}:
+            add("wskey", m.group("v"), k)
+
+    # JSON 中带引号的键名（TOKEN_RE 不匹配 "pt_key":"..." 形式）
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        data = None
+    if data is not None:
+        for it in (data if isinstance(data, list) else [data]):
+            if not isinstance(it, dict):
+                continue
+            if it.get("pin") or it.get("pt_pin") or it.get("ck"):
+                continue
+            if it.get("pt_key"):
+                add("ck", str(it["pt_key"]), "pt_key")
+            if it.get("jskey"):
+                add("wskey", str(it["jskey"]), "jskey")
+            elif it.get("wskey"):
+                add("wskey", str(it["wskey"]), "wskey")
+    return out
+
+
+def build_replacement_value(env: dict[str, Any], kind: str, token: str,
+                            keyword_hit: bool) -> tuple[str, str]:
+    """按原变量保留 pin/pt_pin 与键名，仅替换 token 值；返回 (新值, pin)。
+
+    * CK：保留原 pt_pin / pin（或备注），输出 ``pt_pin=..;pt_key=<token>;``；
+    * wskey/jskey：保留原变量中的 pin/pt_pin（旧裸 token 变量取备注），
+      未命中关键字时保留原 wskey/jskey 键名，命中关键字时写为 jskey。
+    """
+    value = str(env.get("value") or "")
+    if kind == "ck":
+        d = cookie_dict(value)
+        pin = decode_pin(d.get("pt_pin") or d.get("pin") or str(env.get("remarks") or ""))
+        if not pin:
+            raise ValueError("该变量缺少 pin / pt_pin 信息，无法安全替换")
+        return build_ck(token, pin), pin
+
+    pin = ""
+    orig_key = "wskey"
+    for ent in extract_entries(value):
+        if ent.get("kind") == "wskey" and ent.get("wskey"):
+            pin = str(ent.get("pin") or "")
+            orig_key = str(ent.get("key_name") or "wskey")
+            break
+    if not pin:
+        d = cookie_dict(value)
+        pin = decode_pin(d.get("pin") or d.get("pt_pin") or "")
+    if not pin:
+        pin = decode_pin(str(env.get("remarks") or ""))
+    if not pin:
+        raise ValueError("该变量缺少 pin / pt_pin 信息，无法安全替换")
+    fmt = "jskey" if (keyword_hit or orig_key == "jskey") else "wskey"
+    return format_wsck(pin, token, fmt), pin
 
 
 def jskey_keywords_from_cfg(cfg: Any) -> list[str]:

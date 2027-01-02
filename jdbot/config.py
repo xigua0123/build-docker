@@ -1,7 +1,7 @@
 """jdbot 配置：读取项目根目录下 data/Config.yaml（容器内 /app/data/Config.yaml）。
 
 采用 YAML 格式（原生支持 `#` 注释）；首次启动配置缺失时自动从 config.example.yaml 复制模板。
-配置只来自 YAML 文件，不读取环境变量。仅保留 Telegram 渠道、青龙下发与 /ck 联动任务相关项。
+配置只来自 YAML 文件，不读取环境变量。仅保留 Telegram 渠道与青龙下发相关项。
 """
 
 from __future__ import annotations
@@ -40,10 +40,6 @@ DEFAULTS: dict[str, Any] = {
     "QL_Timeout": 15,
     "QL_CKEnvName": "JD_COOKIE",
     "QL_WSCKEnvName": "JD_WSCK",
-    # /ck 成功入库后联动运行（可只配一项或都不配）
-    "CK_RunCronIDs": "",            # 要运行的青龙定时任务 ID，逗号分隔，如 "1,2"
-    "CK_RunScript": "",             # 要运行的青龙脚本文件名，如 "jd_ck.js"
-    "CK_RunScriptPath": "",         # 脚本所在目录（可选，默认青龙 scripts 根目录）
 }
 
 BOOL_KEYS = {"TG_OnlyToday", "TG_ReplyUnauthorized"}
@@ -56,7 +52,6 @@ STR_KEYS = {
     "WSKEY_JSKEY_KEYWORDS",
     "QL_URL", "QL_ClientID", "QL_ClientSecret", "QL_Token", "QL_Proxy",
     "QL_CKEnvName", "QL_WSCKEnvName",
-    "CK_RunCronIDs", "CK_RunScript", "CK_RunScriptPath",
 }
 
 
