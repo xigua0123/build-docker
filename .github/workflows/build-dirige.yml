@@ -64,7 +64,7 @@ jobs:
             echo "上游无更新（${SHORT}），跳过构建"
           fi
 
-  # ── 2. 由上游 relay/ 加固版源码构建 amd64 + arm64 并推送 Docker Hub ─────
+  # ── 2. 由上游 relay/ 加固版源码构建（构建阶段先执行 go test -race）amd64 + arm64 并推送 Docker Hub ──
   build:
     name: Build and push
     needs: pre-check
