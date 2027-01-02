@@ -12,8 +12,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY main.py ./
 COPY jdbot/ ./jdbot/
+COPY config.example.yaml ./   # 配置模板：首次启动 data/Config.yaml 缺失时自动复制
 
-# 长轮询 offset 持久化目录（挂载卷保留，重启不丢消息）
+# 运行数据目录：保存 Config.yaml（首次启动自动生成）与 tg_offset.txt
 RUN mkdir -p /app/data
 VOLUME /app/data
 
