@@ -1,6 +1,6 @@
 # jdbot Docker Compose 部署
-# 用法：在包含 config.json 与 data/ 的目录执行 docker compose up -d
-#   - config.json：从 config.example.json 复制并填写（镜像内默认读取 /app/config.json）
+# 用法：在包含 Config.yaml 与 data/ 的目录执行 docker compose up -d
+#   - Config.yaml：从 config.example.yaml 复制并填写（镜像内默认读取 /app/Config.yaml）
 #   - data/：持久化运行数据（tg_offset.txt），对应容器内 /app/data
 services:
   jdbot:
@@ -10,7 +10,7 @@ services:
     environment:
       TZ: Asia/Shanghai
     volumes:
-      - ./config.json:/app/config.json:ro
+      - ./Config.yaml:/app/Config.yaml:ro
       - ./data:/app/data
     logging:
       driver: json-file

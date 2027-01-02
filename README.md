@@ -33,25 +33,23 @@ jdbot 项目的长期维护位置：托管于 [xigua0123/build-docker](https://g
 
 ### wskey → jskey 关键字改写：`WSKEY_JSKEY_KEYWORDS`
 
-代码中**不再内置任何关键字**（原内置的“特价”规则已移除），是否改写完全由配置文件 `config.json` 中的 `WSKEY_JSKEY_KEYWORDS` 决定。
+代码中**不再内置任何关键字**（原内置的“特价”规则已移除），是否改写完全由配置文件 `Config.yaml` 中的 `WSKEY_JSKEY_KEYWORDS` 决定。
 
 | 项目 | 规则 |
 |---|---|
-| 配置项 | `WSKEY_JSKEY_KEYWORDS`，位于 `config.json`（示例见 `config.example.json`） |
+| 配置项 | `WSKEY_JSKEY_KEYWORDS`，位于 `Config.yaml`（示例见 `config.example.yaml`） |
 | 读取方式 | 启动时随 `Config` 加载；`jdbot/credentials.py` 的 `jskey_keywords_from_cfg(cfg)` 在每个入口（`/ck`、普通凭据消息、`ingest_to_qinglong`）读取并解析，无需重启外的手工操作 |
 | 配置格式 | 关键字词用 `\|` 分隔（兼容全角 `｜`），例如 `"特价|促销|优惠"`；首尾空白忽略、空项丢弃、大小写不敏感去重（保序） |
-| 默认值 | `""`（空）= 不按关键字触发；`config.example.json` 里给出示例值 `"特价"` |
+| 默认值 | `""`（空）= 不按关键字触发；`config.example.yaml` 里给出示例值 `"特价"` |
 | 匹配规则 | 对收到的整段消息文本（含 JSON 文本）做**子串匹配、忽略大小写**；任一所配关键字词出现在文本中即视为命中（对本次提取到的所有 wskey 条目生效） |
 | 触发条件 | ① 文本命中任一关键字词；或 ② 条目原始写法是 `jskey=`（`jskey=` 识别与改写行为保留，不依赖关键字配置） |
 | 输出格式 | 命中时统一输出 `pin=<pin>;jskey=<token>;`（`key_name="jskey"`）；未命中且原写法非 `jskey=` 时保持 `pin=<pin>;wskey=<token>;`（`key_name="wskey"`） |
 | 去重/不重复前缀 | 输出值始终由 `pin` + 纯 `token` 重新拼装（若 token 本身是完整文本会先抽出纯 token），不会叠成 `pin=xxx;jskey=pin=xxx;...`；同一 `(类型, pin)` 只保留一条（先出现 `wskey=` 后又出现 `jskey=` 时优先保留 `jskey`）；写入青龙按 pin 命中更新，不重复新增变量 |
 
-示例（`config.json` 片段）：
+示例（`Config.yaml` 片段）：
 
-```json
-{
-  "WSKEY_JSKEY_KEYWORDS": "特价|促销|优惠"
-}
+```yaml
+WSKEY_JSKEY_KEYWORDS: "特价|促销|优惠"
 ```
 
 - 文本 `促销 pin=jd_a;wskey=WWW...;` → 命中“促销” → 输出 `pin=jd_a;jskey=WWW...;`
@@ -65,35 +63,35 @@ jdbot 项目的长期维护位置：托管于 [xigua0123/build-docker](https://g
 git clone -b jdbot https://github.com/xigua0123/build-docker.git   # 或直接使用本地目录
 cd build-docker
 pip install -r requirements.txt
-copy config.example.json config.json   # 填写 TG_BotToken、TG_AllowedUsers、QL_URL、QL_ClientID/Secret（或 QL_Token）
+copy config.example.yaml Config.yaml   # 填写 TG_BotToken、TG_AllowedUsers、QL_URL、QL_ClientID/Secret（或 QL_Token）
 python main.py
 ```
 
-（Linux / macOS 用 `cp config.example.json config.json`。）
+（Linux / macOS 用 `cp config.example.yaml Config.yaml`。）
 
 在 Telegram 中给机器人发消息即可：直接粘贴 wskey / CK 文本或 JSON 自动入库；`/ck <内容>` 入库成功后还会联动运行配置的任务/脚本。处理结果会回复到发起会话（含 pin 与环境变量名），建议在私聊中发送凭据，避免在群聊暴露。
 
-环境变量覆盖（可选）：`JDBOT_TG_BOT_TOKEN` / `JDBOT_TG_ALLOWED_USERS` / `JDBOT_QL_URL` / `JDBOT_QL_CLIENT_ID` / `JDBOT_QL_CLIENT_SECRET` / `JDBOT_QL_TOKEN`；配置文件路径可用 `JDBOT_CONFIG` 指定（默认 `config.json`）；运行数据目录可用 `JDBOT_DATA_DIR` 指定（默认项目下 `data/`）。
+环境变量覆盖（可选）：`JDBOT_TG_BOT_TOKEN` / `JDBOT_TG_ALLOWED_USERS` / `JDBOT_QL_URL` / `JDBOT_QL_CLIENT_ID` / `JDBOT_QL_CLIENT_SECRET` / `JDBOT_QL_TOKEN`；配置文件路径可用 `JDBOT_CONFIG` 指定（默认项目根目录 `Config.yaml`，兼容旧的小写 `config.yaml` 回退）；运行数据目录可用 `JDBOT_DATA_DIR` 指定（默认项目下 `data/`）。
 
 ### Docker Compose 部署
 
-仓库根目录已包含 `docker-compose.yml`，使用 Docker Hub 镜像 `xigua0123/jdbot:latest`（支持 amd64 / arm64）。在部署目录准备 `config.json` 与 `data/` 后执行：
+仓库根目录已包含 `docker-compose.yml`，使用 Docker Hub 镜像 `xigua0123/jdbot:latest`（支持 amd64 / arm64）。在部署目录准备 `Config.yaml` 与 `data/` 后执行：
 
 ```bash
 mkdir -p data
-cp config.example.json config.json   # 填写配置
+cp config.example.yaml Config.yaml   # 填写配置
 docker compose up -d
 docker compose logs -f jdbot
 ```
 
-- 挂载：`./config.json → /app/config.json`（只读，容器内默认配置路径）、`./data → /app/data`（保存 `tg_offset.txt`）
-- 不需要映射任何端口（Telegram 长轮询只出站）；代理在 `config.json` 的 `TG_Proxy` / `OutboundProxy` 配置
+- 挂载：`./Config.yaml → /app/Config.yaml`（只读，容器内默认配置路径）、`./data → /app/data`（保存 `tg_offset.txt`）
+- 不需要映射任何端口（Telegram 长轮询只出站）；代理在 `Config.yaml` 的 `TG_Proxy` / `OutboundProxy` 配置
 - 更新镜像：`docker compose pull && docker compose up -d`；`./data` 保留 offset 不丢失
-- `config.json` 里的 `QL_URL` 不要写 `127.0.0.1`（容器内指向容器自己），应填宿主机/局域网 IP，如 `http://192.168.10.240:5700`
+- `Config.yaml` 里的 `QL_URL` 不要写 `127.0.0.1`（容器内指向容器自己），应填宿主机/局域网 IP，如 `http://192.168.10.240:5700`
 
-### config.json 配置项参考
+### Config.yaml 配置项参考
 
-`config.example.json` 带逐项中文注释，列出全部键与示例值；`config.json` 同样支持 `//` 行注释与 `/* */` 块注释（程序解析前会安全去除，字符串内的 `//` 如 URL 不受影响）。示例中 `WSKEY_JSKEY_KEYWORDS` 为 `"特价"`，代码默认值为空：
+`config.example.yaml` 为每个配置项都带中文注释，列出全部键与示例值（YAML 原生支持 `#` 注释，可直接增删注释）。示例中 `WSKEY_JSKEY_KEYWORDS` 为 `"特价"`，代码默认值为空：
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
@@ -145,12 +143,12 @@ docker compose logs -f jdbot
 jdbot/
 ├── .github/workflows/
 │   └── build-jdbot.yml   # 推送到 jdbot 分支时自动调用 main 上的镜像构建（workflow_call）
-├── docker-compose.yml    # Docker Compose 部署（挂载 config.json 与 data/）
+├── docker-compose.yml    # Docker Compose 部署（挂载 Config.yaml 与 data/）
 ├── main.py               # 入口：校验配置 → Telegram 连通性检查 → 青龙测试 → 长轮询
-├── config.example.json   # 配置示例（复制为 config.json）
+├── config.example.yaml   # 配置示例（逐项注释，复制为 Config.yaml）
 ├── requirements.txt
 └── jdbot/
-    ├── config.py         # JSON 配置加载、环境变量覆盖、数值钳制与未知键检测
+    ├── config.py         # YAML 配置加载（支持 # 注释）、环境变量覆盖、数值钳制与未知键检测
     ├── telegram.py       # Telegram 长轮询渠道（退避、启动检查、原子 offset、连接复用）
     ├── bot.py            # 白名单 + /ck 指令 + 凭据识别入口 + 联动任务
     ├── credentials.py    # CK/wskey/jskey → 青龙下发（解析同源；wskey 写完整文本；脱敏含 JSON）
