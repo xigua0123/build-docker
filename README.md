@@ -91,7 +91,7 @@ docker compose logs -f jdbot
 
 ### Config.yaml 配置项参考
 
-`config.example.yaml` 为每个配置项都带中文注释，列出全部键与示例值（YAML 原生支持 `#` 注释，可直接增删注释）。示例中 `WSKEY_JSKEY_KEYWORDS` 为 `"特价"`，代码默认值为空：
+`config.example.yaml` 只保留简短的关键注释与示例值（`Config.yaml` 原生支持 `#` 注释）；每个配置项的详细说明见下表与下方「配置细节」。示例中 `WSKEY_JSKEY_KEYWORDS` 为 `"特价"`，代码默认值为空：
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
@@ -113,6 +113,20 @@ docker compose logs -f jdbot
 | `CK_RunCronIDs` | `""` | `/ck` 入库成功后联动运行的青龙定时任务 ID，逗号分隔（正整数），如 `"1,2"` |
 | `CK_RunScript` | `""` | `/ck` 入库成功后联动运行的青龙脚本文件名，如 `"jd_ck.js"` |
 | `CK_RunScriptPath` | `""` | 联动脚本所在目录（可选，默认青龙 scripts 根目录） |
+
+**配置细节**
+
+- **必填项**：`TG_BotToken`、`TG_AllowedUsers`、`QL_URL` 以及青龙凭据（`QL_ClientID` + `QL_ClientSecret` 或 `QL_Token`）；缺失时启动直接报错退出。`Config.yaml` 不存在时按空配置处理（同样触发上述校验）。
+- **`TG_AllowedUsers`**：数字用户 ID 与用户名（忽略大小写、可带 `@`）都可写，支持逗号 / 分号 / 空白分隔（如 `123456789,@alice`）；`@all` 或 `*` 允许任何人（启动会打印安全警告）；留空 = 拒绝所有人（启动报错）。白名单外用户默认静默丢弃，仅记日志；`TG_ReplyUnauthorized: true` 时回复“无权访问”。
+- **`TG_OnlyToday`**：按运行机器本地时区当天 00:00 判断，只处理当天消息，离线积压的旧消息跳过但 offset 照常推进，不会重复拉取；跨天 00:00 前一刻发出、稍晚到达的消息也可能被跳过；设为 `false` 时首次启动会处理 Telegram 保留的约 24 小时历史消息。
+- **`TG_PollingTimeout` / `QL_Timeout`**：超出范围自动钳制（1–60 秒 / 2–120 秒），非数字回落默认值。
+- **代理**：`TG_Proxy` 仅作用于 Telegram，留空回退 `OutboundProxy`；`QL_Proxy` 仅作用于青龙（留空直连）。`socks5h://` 会被自动转成 `socks5://` 交给 httpx；`TG_Proxy` / `OutboundProxy` 支持 `http://`、`https://`、`socks5://`、`socks5h://`。
+- **`WSKEY_JSKEY_KEYWORDS`**：代码默认 `""`（不按关键字触发，仅 `jskey=` 写法触发改写）；示例配置写 `"特价"` 保留旧行为。匹配规则、输出格式与防重复说明见上文《wskey → jskey 关键字改写》。
+- **青龙凭据**：`QL_ClientID` + `QL_ClientSecret` 来自青龙「系统设置 → 应用设置」；只入库凭据勾选 `envs` 权限，需要 `/ck` 联动任务/脚本再勾 `crons` / `scripts`。`QL_Token` 为静态 token，二选一；两者都填时优先使用 `QL_Token`。
+- **`QL_CKEnvName` / `QL_WSCKEnvName`**：默认 `JD_COOKIE` / `JD_WSCK`。写入时按 pin 匹配已有环境变量（命中更新并置为启用 `status=0`，未命中新增），不产生重复；旧版只存裸 token 的 `JD_WSCK` 也会按 token 相等识别更新为完整文本。
+- **`CK_RunCronIDs` / `CK_RunScript` / `CK_RunScriptPath`**：只在 `/ck` 入库成功（所有解析条目都写入成功）后触发；直接发送凭据（不带 `/ck`）只入库不触发。`CK_RunCronIDs` 仅接受正整数，非法值会被忽略并在回复中提示；`CK_RunScriptPath` 留空用青龙 scripts 根目录；都不填则仅入库。
+- **环境变量覆盖**：`JDBOT_TG_BOT_TOKEN`、`JDBOT_TG_ALLOWED_USERS`、`JDBOT_QL_URL`、`JDBOT_QL_CLIENT_ID`、`JDBOT_QL_CLIENT_SECRET`、`JDBOT_QL_TOKEN` 优先级高于 `Config.yaml`；配置文件路径可用 `JDBOT_CONFIG` 指定，数据目录可用 `JDBOT_DATA_DIR` 指定。
+- **未知配置项与错误处理**：未识别的键（如拼写错误）启动时打印提示并忽略，不会报错退出；YAML 语法错误或顶层不是键值映射时报错退出。
 
 ### 代理（Alpine 等无法直连 Telegram 的环境）
 
