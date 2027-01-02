@@ -2,7 +2,7 @@
 
 指令只保留 /ck（精简自 ifox-send commands.py）：
   /ck <内容>  按 ifox 规则解析 CK / wskey / jskey 并写入青龙；
-              有成功入库条目时，联动运行 config.yaml 配置的青龙定时任务（CK_RunCronIDs）
+              有成功入库条目时，联动运行 config.json 配置的青龙定时任务（CK_RunCronIDs）
               或脚本（CK_RunScript [+ CK_RunScriptPath]）。
 直接发送凭据文本 / JSON（不含 /ck 前缀）同样自动入库，但不触发联动任务。
 """
@@ -40,7 +40,7 @@ def help_text(cfg: Any) -> str:
         "直接发送 CK / wskey / jskey 文本或 JSON（含多条）也会自动写入青龙\n"
         f"wskey 命中关键字（WSKEY_JSKEY_KEYWORDS：{kw_desc}）或写作 jskey= 时，"
         "统一改写为 pin=xxx;jskey=xxx;\n"
-        f"环境变量名：{ck_env}（CK）/ {wsk_env}（wskey、jskey），可在 config.yaml 修改"
+        f"环境变量名：{ck_env}（CK）/ {wsk_env}（wskey、jskey），可在 config.json 修改"
     )
 
 
@@ -138,9 +138,9 @@ class BotHandler:
             if action == "ck":
                 if not arg:
                     return ("用法：/ck pt_key=..;pt_pin=..; 或 /ck pin=..;wskey=..; 或 /ck <JSON>；"
-                            "成功入库后自动运行青龙指定任务/脚本（见 config.yaml）")
+                            "成功入库后自动运行青龙指定任务/脚本（见 config.json）")
                 if not ql.configured:
-                    return ("青龙面板尚未配置：请在 config.yaml 填写 QL_URL 及 "
+                    return ("青龙面板尚未配置：请在 config.json 填写 QL_URL 及 "
                             "QL_ClientID/QL_ClientSecret（或 QL_Token）。")
                 summary = await ingest_to_qinglong(self.cfg, arg, source="command", client=ql)
                 if summary.get("empty"):
@@ -153,7 +153,7 @@ class BotHandler:
             creds = parse_credentials(arg, keywords=jskey_keywords_from_cfg(self.cfg))
             if creds:
                 if not ql.configured:
-                    return ("青龙面板尚未配置：请在 config.yaml 填写 QL_URL 及 "
+                    return ("青龙面板尚未配置：请在 config.json 填写 QL_URL 及 "
                             "QL_ClientID/QL_ClientSecret（或 QL_Token）。")
                 summary = await ingest_to_qinglong(self.cfg, arg, source="message",
                                                    entries=creds, client=ql)

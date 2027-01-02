@@ -1,4 +1,4 @@
-"""jdbot 配置：config.yaml（可用环境变量 JDBOT_CONFIG 指定路径）。
+"""jdbot 配置：config.json（可用环境变量 JDBOT_CONFIG 指定路径）。
 
 仅保留 Telegram 渠道、青龙下发与 /ck 联动任务相关项。
 """
@@ -6,12 +6,11 @@
 from __future__ import annotations
 
 import copy
+import json
 import os
 import threading
 from pathlib import Path
 from typing import Any
-
-import yaml
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -64,7 +63,7 @@ ENV_OVERRIDES = {
 
 def config_path() -> Path:
     p = os.environ.get("JDBOT_CONFIG")
-    return Path(p) if p else BASE_DIR / "config.yaml"
+    return Path(p) if p else BASE_DIR / "config.json"
 
 
 def data_dir() -> Path:
@@ -96,11 +95,13 @@ class Config:
             disk: dict[str, Any] = {}
             if self.path.exists():
                 try:
-                    loaded = yaml.safe_load(self.path.read_text(encoding="utf-8"))
-                    if isinstance(loaded, dict):
-                        disk = loaded
-                except yaml.YAMLError as exc:
-                    raise ConfigError(f"config.yaml 解析失败：{exc}") from exc
+                    loaded = json.loads(self.path.read_text(encoding="utf-8"))
+                except json.JSONDecodeError as exc:
+                    raise ConfigError(f"config.json 解析失败：{exc}") from exc
+                if loaded is not None and not isinstance(loaded, dict):
+                    raise ConfigError("config.json 顶层必须是 JSON 对象")
+                if isinstance(loaded, dict):
+                    disk = loaded
             self.unknown_keys = sorted(str(k) for k in disk if k not in DEFAULTS)
             merged = copy.deepcopy(DEFAULTS)
             for k, v in disk.items():

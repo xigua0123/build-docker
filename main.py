@@ -32,7 +32,7 @@ def main() -> None:
         sys.exit(1)
 
     if cfg.unknown_keys:
-        print("提示：config.yaml 含未识别配置项，已忽略：" + ", ".join(cfg.unknown_keys),
+        print("提示：config.json 含未识别配置项，已忽略：" + ", ".join(cfg.unknown_keys),
               file=sys.stderr)
 
     problems = Config.validate(cfg.as_dict())
@@ -40,7 +40,7 @@ def main() -> None:
         print("配置不完整：", file=sys.stderr)
         for p in problems:
             print(f"  - {p}", file=sys.stderr)
-        print("请编辑 config.yaml（可参考 config.example.yaml）后重试。", file=sys.stderr)
+        print("请编辑 config.json（可参考 config.example.json）后重试。", file=sys.stderr)
         sys.exit(1)
 
     if any(x in {"@all", "*"} for x in split_list(cfg.get("TG_AllowedUsers"))):

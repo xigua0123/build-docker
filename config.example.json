@@ -1,0 +1,21 @@
+{
+  "TG_BotToken": "",
+  "TG_AllowedUsers": "",
+  "TG_ReplyUnauthorized": false,
+  "TG_PollingTimeout": 10,
+  "TG_OnlyToday": true,
+  "TG_Proxy": "",
+  "OutboundProxy": "",
+  "WSKEY_JSKEY_KEYWORDS": "特价",
+  "QL_URL": "",
+  "QL_ClientID": "",
+  "QL_ClientSecret": "",
+  "QL_Token": "",
+  "QL_Proxy": "",
+  "QL_Timeout": 15,
+  "QL_CKEnvName": "JD_COOKIE",
+  "QL_WSCKEnvName": "JD_WSCK",
+  "CK_RunCronIDs": "",
+  "CK_RunScript": "",
+  "CK_RunScriptPath": ""
+}
