@@ -1,6 +1,6 @@
 """jdbot 入口：python main.py 启动 Telegram 长轮询。
 
-仅面向局域网使用：无 Web 服务、无数据库；配置与轮询 offset 都保存在 data/ 目录下
+自用小规模部署：无 Web 服务、无数据库、无入站端口；配置与轮询 offset 都保存在 data/ 目录下
 （data/Config.yaml 与 data/tg_offset.txt，不读取环境变量）。
 """
 
@@ -65,7 +65,7 @@ def main() -> None:
                   file=sys.stderr)
             await bot.aclose()
             raise SystemExit(1)
-        print(f"jdbot v{__version__} 启动（仅局域网使用）", flush=True)
+        print(f"jdbot v{__version__} 启动（无入站端口）", flush=True)
         print(f"Telegram 已连接：{msg}", flush=True)
 
         ql = QingLongClient(cfg)

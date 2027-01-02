@@ -29,11 +29,18 @@ def parse_cron_ids(value: Any) -> tuple[list[int], list[str]]:
     seen: set[int] = set()
     bad: list[str] = []
     for s in raw:
-        if s.isdigit() and int(s) > 0:
-            n = int(s)
-            if n not in seen:
-                seen.add(n)
-                clean.append(n)
+        if s.isdecimal():
+            try:
+                n = int(s)
+            except ValueError:
+                bad.append(s)
+                continue
+            if n > 0:
+                if n not in seen:
+                    seen.add(n)
+                    clean.append(n)
+            else:
+                bad.append(s)
         else:
             bad.append(s)
     return clean, bad
@@ -122,7 +129,7 @@ class QingLongClient:
                 )
             except Exception as exc:  # noqa: BLE001
                 raise QingLongError(f"连接青龙失败：{exc}") from exc
-            if resp.status_code == 401 and not self.static_token and attempt == 0:
+            if resp.status_code in (401, 403) and not self.static_token and attempt == 0:
                 token = await self._token(client, force=True)
                 continue
             if resp.status_code >= 400:
@@ -140,10 +147,11 @@ class QingLongClient:
             raise QingLongError(f"青龙接口错误：{data.get('message') or data}")
 
     async def test(self) -> tuple[bool, str]:
+        """连通性自检：只调用 /open/envs，仅需 envs 权限（不请求 /open/system）。"""
         try:
-            data = await self._request("GET", "/open/system")
-            ver = (data or {}).get("version", "") if isinstance(data, dict) else ""
-            return True, f"连接成功{('，青龙版本 ' + str(ver)) if ver else ''}"
+            data = await self._request("GET", "/open/envs")
+            count = len(data) if isinstance(data, list) else 0
+            return True, f"连接成功（环境变量 {count} 条）"
         except QingLongError as exc:
             return False, str(exc)
 
@@ -210,8 +218,11 @@ class QingLongClient:
                 continue
             if isinstance(x, (int, float)):
                 n = int(x)
-            elif str(x).strip().isdigit():
-                n = int(str(x).strip())
+            elif str(x).strip().isdecimal():
+                try:
+                    n = int(str(x).strip())
+                except ValueError:
+                    continue
             else:
                 continue
             if n > 0 and n not in seen:

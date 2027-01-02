@@ -81,10 +81,11 @@ class BotHandler:
         if not self.allowed(msg):
             log.warning("拒绝白名单外用户 %s（id=%s）：%s",
                         msg.sender_name or msg.username or "-", msg.user_id,
-                        mask_secret_text(msg.text))
+                        mask_secret_text(msg.text)[:500])
             # 默认静默丢弃，避免向陌生人/群聊暴露机器人；可用 TG_ReplyUnauthorized 打开提示回复
             if self.cfg.get("TG_ReplyUnauthorized"):
-                await self._send(UNAUTHORIZED_TEXT, chat_id=msg.chat_id)
+                await self._send(UNAUTHORIZED_TEXT, chat_id=msg.chat_id,
+                                 message_thread_id=msg.message_thread_id)
             return
         action, arg = parse_command(msg.text)
         log.info("收到消息 user=%s action=%s content=%s", msg.user_id, action,
@@ -102,7 +103,8 @@ class BotHandler:
         if reply:
             log.info("回复 user=%s action=%s status=%s reply=%s", msg.user_id, action, status,
                      mask_secret_text(reply)[:500])
-            await self._send(reply, chat_id=msg.chat_id)
+            await self._send(reply, chat_id=msg.chat_id,
+                             message_thread_id=msg.message_thread_id)
 
     async def _run_linked(self, ql: QingLongClient) -> list[str]:
         """/ck 成功入库后联动运行青龙任务 / 脚本（逐项捕获错误，不影响入库摘要）。"""

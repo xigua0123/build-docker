@@ -11,7 +11,7 @@ TG_Proxy: ""                # Telegram 代理（http/https/socks5/socks5h），�
 OutboundProxy: ""           # 全局出站代理
 
 # ── wskey → jskey 改写（无内置关键字） ──
-WSKEY_JSKEY_KEYWORDS: "特价" # 关键字用 | 分隔，如 "特价|促销|优惠"；留空则仅 jskey= 写法触发
+WSKEY_JSKEY_KEYWORDS: ""    # 关键字用 | 分隔，如 "特价|促销|优惠"；留空则仅 jskey= 写法触发
 
 # ── 青龙面板 ──
 QL_URL: ""                  # 青龙地址（必填），如 http://192.168.10.240:5700

@@ -42,6 +42,7 @@ class InboundMessage:
     sender_name: str = ""
     username: str = ""
     chat_type: str = ""
+    message_thread_id: str = ""
 
 
 class TelegramBot:
@@ -235,6 +236,7 @@ class TelegramBot:
                             sender_name=str(fro.get("username") or fro.get("first_name") or ""),
                             username=str(fro.get("username") or ""),
                             chat_type=str(chat.get("type") or ""),
+                            message_thread_id=str(msg.get("message_thread_id") or ""),
                         )
                         try:
                             await on_message(inbound)
@@ -248,7 +250,7 @@ class TelegramBot:
                 offset = new_offset
                 self._save_offset(offset)
 
-    async def send(self, text: str, *, chat_id: str) -> bool:
+    async def send(self, text: str, *, chat_id: str, message_thread_id: str = "") -> bool:
         cid = str(chat_id or "").strip()
         if not cid:
             log.warning("Telegram 发送失败：缺少 chat_id")
@@ -256,9 +258,13 @@ class TelegramBot:
         body = str(text or "").strip()[:4000]
         if not body:
             return True
+        payload: dict[str, Any] = {"chat_id": cid, "text": body,
+                                   "disable_web_page_preview": True}
+        tid = str(message_thread_id or "").strip()
+        if tid.isdecimal() and int(tid) > 0:
+            payload["message_thread_id"] = int(tid)
         try:
-            await self.api("sendMessage", {"chat_id": cid, "text": body,
-                                           "disable_web_page_preview": True}, timeout=20.0)
+            await self.api("sendMessage", payload, timeout=20.0)
             return True
         except TelegramError as exc:
             log.warning("Telegram 回复失败：%s", exc)

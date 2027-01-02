@@ -69,7 +69,7 @@ def _normalize_wskey_entry(ent: dict[str, Any], keyword_hit: bool) -> dict[str, 
     token = str(ent.get("wskey") or "").strip()
     key_name = str(ent.get("key_name") or "wskey").lower()
     if ";" in token or _FULL_WSCK_RE.match(token):
-        clean_token, embedded_name = parse_wsck_text(token, pin)
+        clean_token, embedded_name = parse_wsck_text(token)
         if not clean_token or clean_token == token or ";" in clean_token:
             return None
         token = clean_token
@@ -135,7 +135,7 @@ def _match_env_by_pin(envs: list[dict[str, Any]], pin: str, *, ck_env: bool,
             if legacy_token and value.strip() == legacy_token:
                 return env
             for ent in extract_entries(value):
-                if ent.get("pin") == pin_text and ent.get("kind") == "wskey":
+                if ent.get("kind") == "wskey" and str(ent.get("pin") or "").strip().lstrip("@").lower() == pin_norm:
                     return env
     return None
 
@@ -156,8 +156,12 @@ async def _upsert(ql: QingLongClient, name: str, pin: str, value: str,
         envs = [e for e in envs if e.get("id") != existing.get("id")]
         envs.append({**existing, "value": value, "status": 0})
         return "更新"
-    await ql.create_env(name, value, pin)
-    envs.append({"name": name, "value": value, "remarks": pin})
+    created = await ql.create_env(name, value, pin)
+    env_id = created.get("id") if isinstance(created, dict) else None
+    entry = {"name": name, "value": value, "remarks": pin}
+    if env_id is not None:
+        entry["id"] = env_id
+    envs.append(entry)
     return "新增"
 
 

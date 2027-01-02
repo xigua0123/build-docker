@@ -84,7 +84,7 @@ def _pair_tokens(tokens: list[tuple[str, str, int]],
     return pairs
 
 
-def parse_wsck_text(value: str, default_pin: str = "") -> tuple[str, str]:
+def parse_wsck_text(value: str) -> tuple[str, str]:
     """解析存储的 wsck 值，返回 (token, key_name)。
 
     兼容三种形态：纯 token（key_name=wskey）；``pin=..;wskey=..;``；``pin=..;jskey=..;``。
