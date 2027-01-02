@@ -25,6 +25,8 @@ DEFAULTS: dict[str, Any] = {
     "TG_Proxy": "",                 # 访问 Telegram API 的代理；留空沿用 OutboundProxy
     # 出站代理：Telegram 等需要访问境外接口时使用
     "OutboundProxy": "",
+    # wskey → jskey 改写关键字（| 分隔，如 "特价|促销|优惠"；留空 = 仅 jskey= 写法触发）
+    "WSKEY_JSKEY_KEYWORDS": "",
     # 青龙面板
     "QL_URL": "",                   # 如 http://192.168.10.240:5700
     "QL_ClientID": "",
@@ -44,6 +46,7 @@ BOOL_KEYS = {"TG_OnlyToday", "TG_ReplyUnauthorized"}
 INT_KEYS = {"QL_Timeout", "TG_PollingTimeout"}
 STR_KEYS = {
     "TG_BotToken", "TG_AllowedUsers", "TG_Proxy", "OutboundProxy",
+    "WSKEY_JSKEY_KEYWORDS",
     "QL_URL", "QL_ClientID", "QL_ClientSecret", "QL_Token", "QL_Proxy",
     "QL_CKEnvName", "QL_WSCKEnvName",
     "CK_RunCronIDs", "CK_RunScript", "CK_RunScriptPath",

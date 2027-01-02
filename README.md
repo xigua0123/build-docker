@@ -2,7 +2,7 @@
 
 jdbot 项目的长期维护位置：托管于 [xigua0123/build-docker](https://github.com/xigua0123/build-docker) 仓库的 **`jdbot` 分支**（孤儿分支，分支根目录即项目本体，与 main 历史无关）。jdbot 为纯 Python 代码项目，**不构建 Docker 镜像、不挂 CI 工作流**；main 分支只包含镜像构建相关内容，不含本项目。
 
-极简 Telegram 机器人 → 青龙面板凭据下发工具。从 ifox-send（源自 ifox 本体）拆出，**只保留 Telegram 长轮询渠道与 CK / wskey / jskey 的解析、校验与青龙同步能力**，解析规则与原项目完全一致（`jdbot/jd_common.py` 与原项目逐字节相同）。
+极简 Telegram 机器人 → 青龙面板凭据下发工具。从 ifox-send（源自 ifox 本体）拆出，**只保留 Telegram 长轮询渠道与 CK / wskey / jskey 的解析、校验与青龙同步能力**，解析规则与原项目一致（原本内置的“特价”关键字规则已移除，改为配置文件项 `WSKEY_JSKEY_KEYWORDS` 控制，详见下文）。
 
 仅面向**局域网**使用：无 Web 服务、无数据库、无公网部署要求（Telegram API 出站访问可配代理）。运行环境要求 Python 3.10+。
 
@@ -18,10 +18,11 @@ jdbot 项目的长期维护位置：托管于 [xigua0123/build-docker](https://g
 - 收到的文本 / JSON 按 ifox 同源规则解析 CK / wskey / jskey，自动写入青龙环境变量：
   - CK → `JD_COOKIE`（值 `pt_key=..;pt_pin=<urlencoded>;`）
   - **wskey / jskey 统一写完整文本** → `JD_WSCK`（`pin=..;wskey=..;` 或 `pin=..;jskey=..;`）
+  - **wskey → jskey 关键字改写**：由配置 `WSKEY_JSKEY_KEYWORDS`（`|` 分隔）控制；命中关键字或原文写成 `jskey=` 时改写为 `pin=xxx;jskey=xxx;`，见下文
   - 按 pin 匹配已有环境变量，命中更新（并置为启用 `status=0`）、未命中新增，不产生重复；旧版只存裸 token 的 `JD_WSCK` 也会按 token 相等识别更新为完整文本
 - 日志脱敏：`pt_key` / `wskey` / `jskey` 自动打码（普通 `key=value` 与 JSON `"key":"value"` 两种写法均覆盖），只保留 pin
 
-## 解析规则（与 ifox 完全一致）
+## 解析规则（与 ifox 同源）
 
 - 独立键名匹配（`TOKEN_RE`），自动过滤 `whwswswws=`、`unionwsws=`、`sdtoken=`、`jmafinger` 等噪声片段
 - `pt_key` 与 `pt_pin`、`wskey`/`jskey` 与 `pin`/`pt_pin` 按位置就近配对（间隔 ≤240，超长噪声有兜底配对）
@@ -29,6 +30,32 @@ jdbot 项目的长期维护位置：托管于 [xigua0123/build-docker](https://g
 - `pin` 支持 URL 编解码
 - 支持 JSON：`[{"pin":..,"wskey":..}]`、`{"pt_key":..,"pt_pin":..}`、`{"pin":..,"jskey":..}`、`{"pin":..,"ck":..}`
 - 青龙变量名可配置（`QL_CKEnvName` / `QL_WSCKEnvName`），默认 `JD_COOKIE` / `JD_WSCK`
+
+### wskey → jskey 关键字改写：`WSKEY_JSKEY_KEYWORDS`
+
+代码中**不再内置任何关键字**（原内置的“特价”规则已移除），是否改写完全由配置文件 `config.yaml` 中的 `WSKEY_JSKEY_KEYWORDS` 决定。
+
+| 项目 | 规则 |
+|---|---|
+| 配置项 | `WSKEY_JSKEY_KEYWORDS`，位于 `config.yaml`（示例见 `config.example.yaml`） |
+| 读取方式 | 启动时随 `Config` 加载；`jdbot/credentials.py` 的 `jskey_keywords_from_cfg(cfg)` 在每个入口（`/ck`、普通凭据消息、`ingest_to_qinglong`）读取并解析，无需重启外的手工操作 |
+| 配置格式 | 关键字词用 `\|` 分隔（兼容全角 `｜`），例如 `"特价|促销|优惠"`；首尾空白忽略、空项丢弃、大小写不敏感去重（保序） |
+| 默认值 | `""`（空）= 不按关键字触发；`config.example.yaml` 里给出示例值 `"特价"` |
+| 匹配规则 | 对收到的整段消息文本（含 JSON 文本）做**子串匹配、忽略大小写**；任一所配关键字词出现在文本中即视为命中（对本次提取到的所有 wskey 条目生效） |
+| 触发条件 | ① 文本命中任一关键字词；或 ② 条目原始写法是 `jskey=`（`jskey=` 识别与改写行为保留，不依赖关键字配置） |
+| 输出格式 | 命中时统一输出 `pin=<pin>;jskey=<token>;`（`key_name="jskey"`）；未命中且原写法非 `jskey=` 时保持 `pin=<pin>;wskey=<token>;`（`key_name="wskey"`） |
+| 去重/不重复前缀 | 输出值始终由 `pin` + 纯 `token` 重新拼装（若 token 本身是完整文本会先抽出纯 token），不会叠成 `pin=xxx;jskey=pin=xxx;...`；同一 `(类型, pin)` 只保留一条（先出现 `wskey=` 后又出现 `jskey=` 时优先保留 `jskey`）；写入青龙按 pin 命中更新，不重复新增变量 |
+
+示例：
+
+```yaml
+WSKEY_JSKEY_KEYWORDS: "特价|促销|优惠"
+```
+
+- 文本 `促销 pin=jd_a;wskey=WWW...;` → 命中“促销” → 输出 `pin=jd_a;jskey=WWW...;`
+- 文本 `pin=jd_b;wskey=WWW...;`（不含任何关键字）→ 不命中 → 保持 `pin=jd_b;wskey=WWW...;`
+- 文本 `pin=jd_c;jskey=WWW...;`（即使不含关键字）→ 按 `jskey=` 写成 `pin=jd_c;jskey=WWW...;`
+- `WSKEY_JSKEY_KEYWORDS` 留空时，包含“特价”的普通 `wskey=` 文本也不会被改写（仅 `jskey=` 写法触发）
 
 ## 快速启动
 
@@ -80,7 +107,7 @@ jdbot/
     ├── bot.py            # 白名单 + /ck 指令 + 凭据识别入口 + 联动任务
     ├── credentials.py    # CK/wskey/jskey → 青龙下发（解析同源；wskey 写完整文本；脱敏含 JSON）
     ├── qinglong.py       # 青龙 OpenAPI 客户端（envs / crons run / scripts run / test）
-    ├── jd_common.py      # 解析规则（与 ifox-send / ifox 逐字节一致）
+    ├── jd_common.py      # 解析规则（与 ifox-send / ifox 同源；关键字改写由配置传入）
     ├── http.py           # httpx 客户端工厂（原样保留）
     └── security.py       # 白名单判定（数字 ID / 用户名 / @all）
 ```
@@ -91,5 +118,6 @@ jdbot/
 - 指令只保留 `/ck`；`/help` `/ping` `/convert` `/cron` `/script` `/env` `/notify` `/cmd` 与普通文本转发青龙系统通知已移除
 - **下发调整（应用户要求，与原项目不同）**：wskey 也写完整 `pin=..;wskey=..;` 文本（原项目普通 wskey 只写 token）
 - **已移除 AutoConvertWskey**（GenToken 换 CK）及 H5ST 签名相关代码；`jd_wskey.py` / `h5st.py` 不再保留
+- **已移除内置的“特价”关键字规则**：wskey → jskey 关键字改写完全由 `WSKEY_JSKEY_KEYWORDS` 配置控制（`|` 分隔、子串忽略大小写；留空则仅 `jskey=` 写法触发）；`jskey=` 的识别与改写行为保留
 - 消息不落库，仅输出脱敏日志；轮询 offset 存文本文件
 - 新增：启动 `getMe`/`deleteWebhook` 检查、轮询失败退避（含 429 `retry_after`）、用户名白名单、`/ck@bot` 与多行 `/ck` 支持、JSON 凭据日志脱敏、更新环境变量时置为启用、`TG_ReplyUnauthorized` 开关、`JDBOT_TG_ALLOWED_USERS` / `JDBOT_DATA_DIR`

@@ -136,7 +136,39 @@ def format_wsck(pin: str, token: str, key_name: str = "wskey") -> str:
     return f"pin={decode_pin(pin)};{name}={str(token).strip()};"
 
 
-def extract_entries(text: str) -> list[dict[str, Any]]:
+def parse_jskey_keywords(value: Any = None) -> list[str]:
+    """解析触发 wskey → jskey 改写的关键字词配置（全部来自配置，无内置关键字）。
+
+    * ``None`` / 空字符串 / 空列表：返回 ``[]``（关闭关键字触发，仅保留 ``jskey=`` 写法识别）；
+    * 字符串：按 ``|``（兼容全角 ``｜``）分隔；
+    * 列表/元组等可迭代对象：逐项处理；
+    * 去首尾空白、丢弃空项、大小写不敏感去重（保序）。
+    """
+    if value is None:
+        raw_parts: list[str] = []
+    elif isinstance(value, str):
+        raw_parts = [value]
+    else:
+        try:
+            raw_parts = [str(x) for x in value]
+        except TypeError:
+            raw_parts = [str(value)]
+    out: list[str] = []
+    seen: set[str] = set()
+    for part in raw_parts:
+        for kw in re.split(r"[|｜]", part):
+            kw = kw.strip()
+            if not kw:
+                continue
+            low = kw.lower()
+            if low in seen:
+                continue
+            seen.add(low)
+            out.append(kw)
+    return out
+
+
+def extract_entries(text: str, keywords: Any = None) -> list[dict[str, Any]]:
     """从任意文本中提取 CK / wskey 条目（自动忽略 whwswswws/unionwsws/sdtoken 等无关片段）。
 
     返回列表元素形如::
@@ -145,12 +177,15 @@ def extract_entries(text: str) -> list[dict[str, Any]]:
         {"kind": "wskey", "pin": "jd_xxx", "wskey": "AAJ...", "key_name": "wskey",
          "wsck": "pin=jd_xxx;wskey=AAJ...;"}
 
-    规则：``jskey=`` 写法，或文本中出现“特价”关键词时，截取到的 wskey 统一改写为
+    规则：``jskey=`` 写法，或文本包含任一关键字词（``keywords``，由配置提供，字符串按 ``|``
+    分隔；子串匹配、忽略大小写）时，截取到的 wskey 统一改写为
     ``pin=xxx;jskey=xxx;`` 格式（``key_name="jskey"``，``wsck`` 为改写后的文本）；
     其余情况下 ``pin=xxx;wskey=xxx;``（``key_name="wskey"``）。
     """
     text = str(text or "")
-    special = "特价" in text
+    kws = parse_jskey_keywords(keywords)
+    text_low = text.lower()
+    special = any(kw.lower() in text_low for kw in kws) if kws else False
     tokens: list[tuple[str, str, int]] = []
     for m in TOKEN_RE.finditer(text):
         k = m.group("k").lower()

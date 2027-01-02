@@ -13,7 +13,8 @@ import logging
 from typing import Any
 
 from .credentials import (
-    ingest_to_qinglong, mask_secret_text, parse_credentials, summarize_ingest,
+    ingest_to_qinglong, jskey_keywords_from_cfg, mask_secret_text, parse_credentials,
+    summarize_ingest,
 )
 from .qinglong import QingLongClient, QingLongError
 from .security import senders_allowed, split_list
@@ -31,10 +32,14 @@ ALIAS = {
 def help_text(cfg: Any) -> str:
     ck_env = str(cfg.get("QL_CKEnvName") or "JD_COOKIE")
     wsk_env = str(cfg.get("QL_WSCKEnvName") or "JD_WSCK")
+    kws = jskey_keywords_from_cfg(cfg)
+    kw_desc = "|".join(kws) if kws else "未配置"
     return (
         "jdbot · 青龙凭据下发\n"
         "/ck <内容> 解析 CK / wskey / jskey 写入青龙，成功后自动运行指定任务/脚本\n"
-        "直接发送 CK / wskey / jskey 文本或 JSON（含多条、含“特价”）也会自动写入青龙\n"
+        "直接发送 CK / wskey / jskey 文本或 JSON（含多条）也会自动写入青龙\n"
+        f"wskey 命中关键字（WSKEY_JSKEY_KEYWORDS：{kw_desc}）或写作 jskey= 时，"
+        "统一改写为 pin=xxx;jskey=xxx;\n"
         f"环境变量名：{ck_env}（CK）/ {wsk_env}（wskey、jskey），可在 config.yaml 修改"
     )
 
@@ -145,7 +150,7 @@ class BotHandler:
                     lines.extend(await self._run_linked(ql))
                 return "\n".join(lines)[:4000]
             # 普通消息：按 ifox 的 CK / wskey / jskey 规则识别，含凭据则入库（不触发联动任务）
-            creds = parse_credentials(arg)
+            creds = parse_credentials(arg, keywords=jskey_keywords_from_cfg(self.cfg))
             if creds:
                 if not ql.configured:
                     return ("青龙面板尚未配置：请在 config.yaml 填写 QL_URL 及 "

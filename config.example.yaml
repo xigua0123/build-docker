@@ -20,6 +20,12 @@ TG_Proxy: ""               # 访问 Telegram API 的代理；留空沿用 Outbou
 # ── 出站代理 ──
 OutboundProxy: ""          # 全局出站代理（TG_Proxy 留空时 Telegram 使用）；格式同上
 
+# ── wskey → jskey 改写关键字（全部由本配置控制，无内置关键字） ──
+# 关键字词用 | 分隔（如 特价|促销|优惠）；文本包含任一关键字词（子串匹配、忽略大小写）时，
+# 提取到的 wskey 统一改写为 pin=xxx;jskey=xxx;；写成 jskey= 的条目始终按 jskey 处理。
+# 留空 = 关闭关键字改写（仅 jskey= 写法触发）。示例值保留旧行为“特价”，可自行增删。
+WSKEY_JSKEY_KEYWORDS: "特价"
+
 # ── 青龙面板 ──
 QL_URL: ""                 # 如 http://192.168.10.240:5700
 QL_ClientID: ""            # 青龙「系统设置 → 应用设置」创建应用，勾选 envs / crons / scripts 权限

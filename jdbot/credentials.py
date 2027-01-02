@@ -1,13 +1,16 @@
 """京东 CK / wskey / jskey 规则（与 ifox 同源）→ 青龙 JD_COOKIE / JD_WSCK 下发。
 
-解析规则与 ifox-send / ifox 的 jd_common.py 完全一致；下发差异（按用户要求调整）：
+解析规则沿用 ifox-send / ifox 的 jd_common.py；差异（按需求调整）：
 * wskey / jskey 统一写完整 ``pin=xxx;wskey=xxx;`` / ``pin=xxx;jskey=xxx;`` 文本；
-* 已移除 AutoConvertWskey（GenToken 换 CK）能力。
+* 已移除 AutoConvertWskey（GenToken 换 CK）能力；
+* 已移除内置的“特价”关键字规则，wskey→jskey 关键字改写完全由配置文件
+  ``WSKEY_JSKEY_KEYWORDS`` 控制（``|`` 分隔，留空则仅 ``jskey=`` 写法触发）。
 
 沿用 ifox 的解析规则：
 * 独立键名匹配（忽略 whwswswws / unionwsws / sdtoken / jmafinger 等噪声片段）；
 * pt_key + pt_pin 就近配对，URL 编解码 pin，>=20 字符才算有效；
-* wskey / jskey + pin 就近配对；出现“特价”或 jskey= 时改写为 ``pin=xxx;jskey=xxx;``；
+* wskey / jskey + pin 就近配对；出现 jskey= 或文本命中配置关键字时改写为
+  ``pin=xxx;jskey=xxx;``；
 * 支持 JSON 文本。
 """
 
@@ -18,7 +21,8 @@ import re
 from typing import Any
 
 from .jd_common import (
-    cookie_dict, decode_pin, extract_entries, extract_json_entries, normalize_ck,
+    cookie_dict, decode_pin, extract_entries, extract_json_entries, format_wsck,
+    normalize_ck, parse_jskey_keywords, parse_wsck_text,
 )
 from .qinglong import QingLongClient, QingLongError
 
@@ -43,16 +47,65 @@ def mask_secret_text(text: Any) -> str:
     return MASK_RE.sub(_sub, str(text or ""))
 
 
-def parse_credentials(text: str) -> list[dict[str, Any]]:
-    """从任意文本/JSON 中提取 CK、wskey、jskey 条目，按 (类型, pin) 去重。"""
-    entries = extract_json_entries(text) + extract_entries(text)
+def jskey_keywords_from_cfg(cfg: Any) -> list[str]:
+    """读取配置项 ``WSKEY_JSKEY_KEYWORDS`` 并解析为关键字词列表。
+
+    ``|``（兼容全角 ``｜``）分隔，去空白/空项/大小写不敏感去重；未配置或留空返回 ``[]``
+    （不按关键字触发改写，仅保留 ``jskey=`` 写法识别）。
+    """
+    return parse_jskey_keywords(cfg.get("WSKEY_JSKEY_KEYWORDS"))
+
+
+def _normalize_wskey_entry(ent: dict[str, Any], keyword_hit: bool) -> dict[str, Any]:
+    """规范化 wskey 条目：按需改写为 jskey，并始终由 pin + 纯 token 重建 wsck。
+
+    * ``keyword_hit`` 为真或原条目 key_name 为 jskey 时，输出 ``pin=xxx;jskey=xxx;``；
+    * 否则输出 ``pin=xxx;wskey=xxx;``；
+    * 若 token 本身是完整文本（例如 JSON 中给的 ``pin=..;wskey=..;``），先提取纯 token
+      再重拼，避免出现 ``pin=xxx;jskey=pin=xxx;...`` 这类前缀重复。
+    """
+    pin = str(ent.get("pin") or "")
+    token = str(ent.get("wskey") or "")
+    key_name = str(ent.get("key_name") or "wskey").lower()
+    if "=" in token or ";" in token:
+        clean_token, embedded_name = parse_wsck_text(token, pin)
+        if clean_token and clean_token != token:
+            token = clean_token
+            if embedded_name == "jskey":
+                key_name = "jskey"
+    fmt = "jskey" if (keyword_hit or key_name == "jskey") else "wskey"
+    return {**ent, "wskey": token, "key_name": fmt, "wsck": format_wsck(pin, token, fmt)}
+
+
+def parse_credentials(text: str, keywords: list[str] | str | None = None) -> list[dict[str, Any]]:
+    """从任意文本/JSON 中提取 CK、wskey、jskey 条目，按 (类型, pin) 去重。
+
+    ``keywords`` 为触发 wskey → jskey 改写的关键字词（来自配置 ``WSKEY_JSKEY_KEYWORDS``，
+    可为 ``|`` 分隔字符串或列表；``None``/空 = 不按关键字触发，仅 ``jskey=`` 写法触发）。
+
+    改写规则：文本命中任一关键字词（子串、忽略大小写）或条目本身取自 ``jskey=`` 时，
+    统一输出 ``pin=xxx;jskey=xxx;``；否则保持 ``pin=xxx;wskey=xxx;``。同一 (类型, pin)
+    只保留一条（重复时优先保留 jskey 条目），输出值始终由 pin + 纯 token 重拼，
+    不会重复叠加 ``pin=...;jskey=...;`` 前缀。
+    """
+    text = str(text or "")
+    kws = parse_jskey_keywords(keywords)
+    text_low = text.lower()
+    keyword_hit = any(kw.lower() in text_low for kw in kws) if kws else False
+    entries = extract_json_entries(text) + extract_entries(text, keywords=kws)
     out: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
+    index: dict[tuple[str, str], int] = {}
     for ent in entries:
+        if ent.get("kind") == "wskey":
+            ent = _normalize_wskey_entry(ent, keyword_hit)
         key = (str(ent.get("kind")), str(ent.get("pin")))
-        if key in seen:
+        if key in index:
+            prev = index[key]
+            # 同一 pin 先出现 wskey、后出现 jskey 时保留 jskey
+            if ent.get("key_name") == "jskey" and out[prev].get("key_name") != "jskey":
+                out[prev] = ent
             continue
-        seen.add(key)
+        index[key] = len(out)
         out.append(ent)
     return out
 
@@ -103,7 +156,8 @@ async def ingest_to_qinglong(cfg: Any, text: str, *, source: str = "bot",
     wskey / jskey 统一写完整 ``pin=xxx;wskey=xxx;`` 文本。
     ``entries`` / ``client`` 可由调用方传入，避免重复解析与重复建连接；未传入时自建并负责关闭。
     """
-    parsed = list(entries) if entries is not None else parse_credentials(text)
+    parsed = list(entries) if entries is not None else parse_credentials(
+        text, keywords=jskey_keywords_from_cfg(cfg))
     summary: dict[str, Any] = {"empty": not parsed, "items": [], "ck": [], "wskey": [],
                                "failed": []}
     if not parsed:
