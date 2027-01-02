@@ -51,6 +51,7 @@ jobs:
           git archive origin/jdbot | tar -x -C build-jdbot
           rm -f build-jdbot/.gitignore build-jdbot/.gitattributes
           [ -f build-jdbot/main.py ] || { echo "::error::jdbot 分支缺少 main.py"; exit 1; }
+          [ -f build-jdbot/config.example.yaml ] || { echo "::error::jdbot 分支缺少 config.example.yaml，首次启动将无法自动生成 Config.yaml"; exit 1; }
 
       - uses: docker/setup-qemu-action@v4
         with:
