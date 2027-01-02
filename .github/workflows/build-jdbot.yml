@@ -1,0 +1,16 @@
+name: Build jdbot
+
+# 推送到 jdbot 分支时自动触发镜像构建。
+# 实际构建逻辑与 Dockerfile 位于 main 分支 .github/workflows/build-jdbot.yml（workflow_call），
+# 本文件只负责触发并转发；Secrets（Docker Hub）通过 secrets: inherit 传递。
+# 仍保留 workflow_dispatch，可在 jdbot 分支 Actions 页手动触发。
+
+on:
+  push:
+    branches: [jdbot]
+  workflow_dispatch:
+
+jobs:
+  build:
+    uses: xigua0123/build-docker/.github/workflows/build-jdbot.yml@main
+    secrets: inherit

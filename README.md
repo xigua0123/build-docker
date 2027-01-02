@@ -1,6 +1,6 @@
 # jdbot
 
-jdbot 项目的长期维护位置：托管于 [xigua0123/build-docker](https://github.com/xigua0123/build-docker) 仓库的 **`jdbot` 分支**（孤儿分支，分支根目录即项目本体，与 main 历史无关）。jdbot 为纯 Python 代码项目，**不构建 Docker 镜像、不挂 CI 工作流**；main 分支只包含镜像构建相关内容，不含本项目。
+jdbot 项目的长期维护位置：托管于 [xigua0123/build-docker](https://github.com/xigua0123/build-docker) 仓库的 **`jdbot` 分支**（孤儿分支，分支根目录即项目本体，与 main 历史无关）。jdbot 为纯 Python 代码项目；镜像构建逻辑与 Dockerfile 位于 main 分支的 `.github/workflows/build-jdbot.yml` / `jdbot/Dockerfile`，jdbot 分支仅保留一个轻量触发工作流 `.github/workflows/build-jdbot.yml`：推送到 `jdbot` 分支时自动调用 main 上的构建流程（多架构镜像推送 Docker Hub），也可在 Actions 页手动触发；main 分支不含本项目源码。
 
 极简 Telegram 机器人 → 青龙面板凭据下发工具。从 ifox-send（源自 ifox 本体）拆出，**只保留 Telegram 长轮询渠道与 CK / wskey / jskey 的解析、校验与青龙同步能力**，解析规则与原项目一致（原本内置的“特价”关键字规则已移除，改为配置文件项 `WSKEY_JSKEY_KEYWORDS` 控制，详见下文）。
 
@@ -98,6 +98,8 @@ python main.py
 
 ```
 jdbot/
+├── .github/workflows/
+│   └── build-jdbot.yml   # 推送到 jdbot 分支时自动调用 main 上的镜像构建（workflow_call）
 ├── main.py               # 入口：校验配置 → Telegram 连通性检查 → 青龙测试 → 长轮询
 ├── config.example.yaml   # 配置示例（复制为 config.yaml）
 ├── requirements.txt
