@@ -93,7 +93,7 @@ docker compose logs -f jdbot
 
 ### config.json 配置项参考
 
-`config.example.json` 列出全部键与示例值（JSON 不支持注释；`WSKEY_JSKEY_KEYWORDS` 示例值为 `"特价"`，代码默认值为空）：
+`config.example.json` 带逐项中文注释，列出全部键与示例值；`config.json` 同样支持 `//` 行注释与 `/* */` 块注释（程序解析前会安全去除，字符串内的 `//` 如 URL 不受影响）。示例中 `WSKEY_JSKEY_KEYWORDS` 为 `"特价"`，代码默认值为空：
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|

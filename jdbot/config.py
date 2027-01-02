@@ -1,5 +1,8 @@
 """jdbot 配置：config.json（可用环境变量 JDBOT_CONFIG 指定路径）。
 
+配置支持带注释的 JSON（JSONC）：`//` 行注释与 `/* ... */` 块注释会在解析前安全去除，
+字符串内部的 `//`（如 URL）不受影响。
+
 仅保留 Telegram 渠道、青龙下发与 /ck 联动任务相关项。
 """
 
@@ -61,6 +64,44 @@ ENV_OVERRIDES = {
 }
 
 
+def strip_json_comments(text: str) -> str:
+    """去除 JSONC 中的 `//` 行注释与 `/* ... */` 块注释（保留字符串内的内容与转义）。"""
+    out: list[str] = []
+    i, n = 0, len(text)
+    in_str = False
+    while i < n:
+        ch = text[i]
+        if in_str:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            i += 2
+            while i < n and text[i] not in "\r\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                i += 1
+            i = min(i + 2, n)
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def config_path() -> Path:
     p = os.environ.get("JDBOT_CONFIG")
     return Path(p) if p else BASE_DIR / "config.json"
@@ -95,7 +136,8 @@ class Config:
             disk: dict[str, Any] = {}
             if self.path.exists():
                 try:
-                    loaded = json.loads(self.path.read_text(encoding="utf-8"))
+                    raw = self.path.read_text(encoding="utf-8")
+                    loaded = json.loads(strip_json_comments(raw))
                 except json.JSONDecodeError as exc:
                     raise ConfigError(f"config.json 解析失败：{exc}") from exc
                 if loaded is not None and not isinstance(loaded, dict):
