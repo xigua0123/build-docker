@@ -13,8 +13,12 @@
   - CK → `JD_COOKIE`：`pt_pin=<urlencoded>;pt_key=...;`
   - wskey/jskey → `JD_WSCK`：`pin=...;wskey=...;` 或 `pin=...;jskey=...;`（命中关键字或原文写 `jskey=` 时改写为 `jskey`）
 - 按 pin 匹配已有变量：只覆盖值，保留原备注与标签；禁用变量单独调用 `PUT /open/envs/enable` 启用；未命中才新增（备注写 pin）
-- `/cron`：返回青龙**置顶任务**（`isPinned=1`）按钮；点击后运行对应任务（`PUT /open/crons/run`），并把原消息编辑为「已触发任务 X」
-- 无 pin 凭据：`wskey` / `jskey` 列出所有 `JD_WSCK`，`pt_key` 列出所有 `JD_COOKIE`；点击按钮仅替换 token，保留原变量的 `pin` / `pt_pin` 与键名（命中关键字时改写为 `jskey`），旧裸 token 变量用备注补 pin；回调数据不含 token，按钮 10 分钟内单次有效
+- `/cron`：返回青龙**置顶任务**（`isPinned=1`）按钮与「取消」按钮；点击任务后运行（`PUT /open/crons/run`）并把原消息编辑为「已触发任务 X」，点击取消编辑为「已取消」
+- 无 pin 凭据：`wskey` / `jskey` 列出可分辨的 `JD_WSCK`，`pt_key` 列出可分辨的 `JD_COOKIE`，并附「取消」按钮
+  - 按钮文字优先显示备注，否则显示原变量值中的完整 `pin` / `pt_pin`（不显示变量 ID）
+  - 既无备注、值里也无 `pin` / `pt_pin` 的旧裸 token 变量不列出
+  - 点击变量按钮仅替换 token，pin 只从原变量值中解析 `pin=` / `pt_pin=`（**不取备注**），保留原键名（命中关键字时改写为 `jskey`）；点选或取消后该批按钮全部失效
+  - 回调数据不含 token，按钮 10 分钟内单次有效
 - 日志对 `pt_key` / `wskey` / `jskey` 脱敏，并关闭 `httpx` 的 INFO 请求日志（避免打印含 bot token 的 URL）
 
 ## 安装与运行
@@ -78,9 +82,9 @@ pin=<pin>;pt_key=<token>;
 
 发送 `pin=<pin>;wskey=<token>;` 写入 `JD_WSCK`：`pin=<pin>;wskey=<token>;`（命中关键字时写为 `jskey`）。
 
-只发送 `wskey=<token>;`（没有 pin）：机器人返回所有 `JD_WSCK` 变量按钮，点选后仅替换 token 并保留该变量原有的 pin 与键名。
+只发送 `wskey=<token>;`（没有 pin）：机器人返回可分辨的 `JD_WSCK` 变量按钮与「取消」按钮，按钮显示备注或值中的完整 pin；点选后仅替换 token，pin 取自原变量值，不取备注。
 
-发送 `/cron`：返回青龙置顶任务按钮，点选后运行任务并将消息改为「已触发任务 X」。
+发送 `/cron`：返回青龙置顶任务按钮与「取消」按钮，点选任务后运行并将消息改为「已触发任务 X」。
 
 ## 目录结构
 

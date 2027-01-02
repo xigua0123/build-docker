@@ -156,8 +156,14 @@ class QingLongClient:
             return False, str(exc)
 
     async def list_crons(self) -> list[dict[str, Any]]:
+        """兼容新旧青龙：旧版 data 为任务数组，新版为 {"data": [...], "total": N}。"""
         data = await self._request("GET", "/open/crons")
-        return [c for c in data if isinstance(c, dict)] if isinstance(data, list) else []
+        rows = data
+        if isinstance(data, dict):
+            rows = data.get("data") or data.get("crons") or []
+        if not isinstance(rows, list):
+            return []
+        return [c for c in rows if isinstance(c, dict)]
 
     async def run_crons(self, ids: Any) -> Any:
         clean, _bad = parse_cron_ids(ids)

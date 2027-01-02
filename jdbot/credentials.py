@@ -91,36 +91,39 @@ def detect_bare_tokens(text: str) -> list[dict[str, str]]:
     return out
 
 
+def env_pin_from_value(env: dict[str, Any]) -> str:
+    """仅从变量值解析 pin / pt_pin（不读取备注 remarks）。"""
+    value = str(env.get("value") or "")
+    d = cookie_dict(value)
+    pin = decode_pin(d.get("pt_pin") or d.get("pin") or "")
+    if pin:
+        return pin
+    for ent in extract_entries(value):
+        if str(ent.get("pin") or "").strip():
+            return decode_pin(str(ent.get("pin")))
+    return ""
+
+
 def build_replacement_value(env: dict[str, Any], kind: str, token: str,
                             keyword_hit: bool) -> tuple[str, str]:
-    """按原变量保留 pin/pt_pin 与键名，仅替换 token 值；返回 (新值, pin)。
+    """按原变量值中的 pin/pt_pin 与键名，仅替换 token 值；返回 (新值, pin)。
 
-    * CK：保留原 pt_pin / pin（或备注），输出 ``pt_pin=..;pt_key=<token>;``；
-    * wskey/jskey：保留原变量中的 pin/pt_pin（旧裸 token 变量取备注），
-      未命中关键字时保留原 wskey/jskey 键名，命中关键字时写为 jskey。
+    * pin 只从原变量值中解析 ``pin=`` / ``pt_pin=``，不读取备注（remarks）；
+    * CK：输出 ``pt_pin=..;pt_key=<token>;``；
+    * wskey/jskey：未命中关键字时保留原 wskey/jskey 键名，命中关键字时写为 jskey。
     """
     value = str(env.get("value") or "")
+    pin = env_pin_from_value(env)
+    if not pin:
+        raise ValueError("该变量缺少 pin / pt_pin 信息，无法安全替换")
     if kind == "ck":
-        d = cookie_dict(value)
-        pin = decode_pin(d.get("pt_pin") or d.get("pin") or str(env.get("remarks") or ""))
-        if not pin:
-            raise ValueError("该变量缺少 pin / pt_pin 信息，无法安全替换")
         return build_ck(token, pin), pin
 
-    pin = ""
     orig_key = "wskey"
     for ent in extract_entries(value):
         if ent.get("kind") == "wskey" and ent.get("wskey"):
-            pin = str(ent.get("pin") or "")
             orig_key = str(ent.get("key_name") or "wskey")
             break
-    if not pin:
-        d = cookie_dict(value)
-        pin = decode_pin(d.get("pin") or d.get("pt_pin") or "")
-    if not pin:
-        pin = decode_pin(str(env.get("remarks") or ""))
-    if not pin:
-        raise ValueError("该变量缺少 pin / pt_pin 信息，无法安全替换")
     fmt = "jskey" if (keyword_hit or orig_key == "jskey") else "wskey"
     return format_wsck(pin, token, fmt), pin
 

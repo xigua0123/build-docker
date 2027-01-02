@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .credentials import (
-    build_replacement_value, detect_bare_tokens, ingest_to_qinglong,
+    build_replacement_value, detect_bare_tokens, env_pin_from_value, ingest_to_qinglong,
     jskey_keywords_from_cfg, mask_secret_text, parse_credentials, summarize_ingest,
 )
 from .qinglong import QingLongClient, QingLongError
@@ -42,7 +42,8 @@ class _Pending:
     created_at: float
 
 
-def _button_text(text: str, limit: int = 60) -> str:
+def _button_text(text: str, limit: int = 64) -> str:
+    """Telegram 内联按钮文字上限 64 字符。"""
     s = " ".join(str(text or "").split())
     return s if len(s) <= limit else s[: limit - 1] + "…"
 
@@ -72,6 +73,7 @@ class BotHandler:
         self.cfg = cfg
         self._bot = bot
         self._pending: dict[str, _Pending] = {}
+        self._batches: dict[str, list[str]] = {}  # batch_id -> 该消息关联的 nonce 列表
 
     def allowed(self, msg: InboundMessage | CallbackQuery) -> bool:
         return senders_allowed([msg.user_id, msg.username], self.cfg.get("TG_AllowedUsers"))
@@ -81,6 +83,18 @@ class BotHandler:
         for nonce, p in list(self._pending.items()):
             if now - p.created_at > PENDING_TTL:
                 self._pending.pop(nonce, None)
+        valid = set(self._pending)
+        for bid, nonces in list(self._batches.items()):
+            if not any(n in valid for n in nonces):
+                self._batches.pop(bid, None)
+
+    def _invalidate_batch_of(self, nonce: str) -> None:
+        """使同一条消息上的所有变量按钮失效，避免重复选择。"""
+        for bid, nonces in list(self._batches.items()):
+            if nonce in nonces:
+                self._batches.pop(bid, None)
+                for n in nonces:
+                    self._pending.pop(n, None)
 
     async def _error_reply(self, chat_id: str, thread_id: str, text: str) -> None:
         await self._bot.send(text, chat_id=chat_id, message_thread_id=thread_id)
@@ -147,6 +161,7 @@ class BotHandler:
                 return
             rows = [[{"text": _button_text(c.get("name") or f"任务 {c.get('id')}"),
                       "callback_data": f"cron:{int(c['id'])}"}] for c in pinned]
+            rows.append([{"text": "取消", "callback_data": "cron:cancel"}])
             await self._bot.send("选择要运行的青龙置顶任务：", chat_id=msg.chat_id,
                                  message_thread_id=msg.message_thread_id,
                                  reply_markup={"inline_keyboard": rows})
@@ -166,7 +181,7 @@ class BotHandler:
                 by_kind[item["kind"]].append(item["token"])
 
         sections: list[str] = []
-        rows: list[list[dict[str, str]]] = []
+        buttons: list[dict[str, str]] = []
         nonce_map: dict[tuple[str, str], str] = {}
 
         for kind, var_name in (("ck", ck_name), ("wskey", wsk_name)):
@@ -174,8 +189,12 @@ class BotHandler:
             if not tokens:
                 continue
             envs = await ql.list_envs(var_name)
-            if not envs:
-                sections.append(f"青龙没有 {var_name} 变量可供覆盖")
+            # 只列出能分辨的变量：有备注，或变量值里含 pin / pt_pin
+            candidates = [e for e in envs if e.get("id") is not None
+                          and (str(e.get("remarks") or "").strip()
+                               or env_pin_from_value(e))]
+            if not candidates:
+                sections.append(f"青龙没有可分辨的 {var_name} 变量（需有备注或值内 pin / pt_pin）")
                 continue
             sections.append(f"请选择要覆盖的 {var_name} 变量：")
             for token in tokens:
@@ -188,22 +207,26 @@ class BotHandler:
                         kind=kind, token=token, keyword_hit=keyword_hit,
                         user_id=msg.user_id, created_at=time.time(),
                     )
-                for env in envs:
-                    env_id = env.get("id")
-                    if env_id is None:
-                        continue
-                    label = str(env.get("remarks") or var_name)
-                    rows.append([{"text": _button_text(f"{label} #{env_id}"),
-                                  "callback_data": f"pick:{nonce}:{env_id}"}])
-            if len(rows) >= 100:
-                await self._bot.send("\n".join(sections), chat_id=msg.chat_id,
-                                     message_thread_id=msg.message_thread_id,
-                                     reply_markup={"inline_keyboard": rows[:100]})
-                sections, rows = [], []
-        if sections or rows:
-            await self._bot.send("\n".join(sections) or "请选择要覆盖的变量：",
-                                 chat_id=msg.chat_id, message_thread_id=msg.message_thread_id,
-                                 reply_markup={"inline_keyboard": rows} if rows else None)
+                for env in candidates:
+                    label = " ".join(str(env.get("remarks") or "").split()) or env_pin_from_value(env)
+                    buttons.append({"text": _button_text(label),
+                                    "callback_data": f"pick:{nonce}:{env['id']}"})
+        header = "\n".join(sections) or "请选择要覆盖的变量："
+        if not buttons:
+            await self._bot.send(header, chat_id=msg.chat_id,
+                                 message_thread_id=msg.message_thread_id)
+            return
+        # 每批最多 99 个变量按钮 + 1 个取消按钮（Telegram 单条消息上限 100 个内联按钮）
+        for i in range(0, len(buttons), 99):
+            chunk = buttons[i:i + 99]
+            batch_id = secrets.token_hex(4)
+            self._batches[batch_id] = list({b["callback_data"].split(":")[1] for b in chunk})
+            rows = [[b] for b in chunk]
+            rows.append([{"text": "取消", "callback_data": f"cancel:{batch_id}"}])
+            await self._bot.send(header if i == 0 else "请选择要覆盖的变量：",
+                                 chat_id=msg.chat_id,
+                                 message_thread_id=msg.message_thread_id,
+                                 reply_markup={"inline_keyboard": rows})
 
     async def handle_callback(self, cb: CallbackQuery) -> None:
         self._prune_pending()
@@ -218,6 +241,8 @@ class BotHandler:
                 await self._cb_cron(cb)
             elif cb.data.startswith("pick:"):
                 await self._cb_pick(cb)
+            elif cb.data.startswith("cancel:"):
+                await self._cb_cancel(cb)
             else:
                 log.warning("未知按钮回调数据：%s", cb.data[:80])
         except QingLongError as exc:
@@ -228,6 +253,9 @@ class BotHandler:
 
     async def _cb_cron(self, cb: CallbackQuery) -> None:
         cron_id = cb.data.split(":", 1)[1]
+        if cron_id == "cancel":
+            await self._bot.edit_message_text(cb.chat_id, cb.message_id, "已取消")
+            return
         if not cron_id.isdecimal() or int(cron_id) <= 0:
             await self._bot.edit_message_text(cb.chat_id, cb.message_id, "按钮已失效，请重新发送 /cron")
             return
@@ -250,10 +278,12 @@ class BotHandler:
             await self._bot.edit_message_text(cb.chat_id, cb.message_id, "按钮已失效，请重新发送凭据")
             return
         nonce, env_id = parts[1], int(parts[2])
-        pending = self._pending.pop(nonce, None)
+        pending = self._pending.get(nonce)
         if pending is None or pending.user_id != cb.user_id:
             await self._bot.edit_message_text(cb.chat_id, cb.message_id, "按钮已过期，请重新发送凭据")
             return
+        self._invalidate_batch_of(nonce)
+        self._pending.pop(nonce, None)
         var_name = (str(self.cfg.get("QL_CKEnvName") or "JD_COOKIE") if pending.kind == "ck"
                     else str(self.cfg.get("QL_WSCKEnvName") or "JD_WSCK"))
         ql = QingLongClient(self.cfg)
@@ -282,3 +312,13 @@ class BotHandler:
             await self._bot.edit_message_text(cb.chat_id, cb.message_id, reply)
         finally:
             await ql.aclose()
+
+    async def _cb_cancel(self, cb: CallbackQuery) -> None:
+        batch_id = cb.data.split(":", 1)[1]
+        nonces = self._batches.pop(batch_id, None)
+        if nonces is None:
+            await self._bot.edit_message_text(cb.chat_id, cb.message_id, "按钮已过期，请重新发送凭据")
+            return
+        for n in nonces:
+            self._pending.pop(n, None)
+        await self._bot.edit_message_text(cb.chat_id, cb.message_id, "已取消")
