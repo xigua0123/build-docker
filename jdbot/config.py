@@ -1,24 +1,28 @@
-"""jdbot 配置：Config.yaml（可用环境变量 JDBOT_CONFIG 指定路径）。
+"""jdbot 配置：读取项目根目录下 data/Config.yaml（容器内 /app/data/Config.yaml）。
 
-采用 YAML 格式（原生支持 `#` 注释），仅保留 Telegram 渠道、青龙下发与 /ck 联动任务相关项。
+采用 YAML 格式（原生支持 `#` 注释）；首次启动配置缺失时自动从 config.example.yaml 复制模板。
+配置只来自 YAML 文件，不读取环境变量。仅保留 Telegram 渠道、青龙下发与 /ck 联动任务相关项。
 """
 
 from __future__ import annotations
 
 import copy
-import os
-import threading
+import shutil
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from .security import split_list
+
 BASE_DIR = Path(__file__).resolve().parent.parent
+CONFIG_FILENAME = "Config.yaml"
+TEMPLATE_FILENAME = "config.example.yaml"
 
 DEFAULTS: dict[str, Any] = {
     # ── Telegram Bot（长轮询 + 回复发送） ──
     "TG_BotToken": "",
-    "TG_AllowedUsers": "",          # 入站白名单（数字用户 ID 或用户名，逗号分隔）；@all / * 允许所有人
+    "TG_AllowedUsers": "",          # 入站白名单（数字用户 ID 或用户名，逗号分隔；仅显式匹配，无通配符）
     "TG_ReplyUnauthorized": False,  # 白名单外用户发消息时是否回复“无权访问”（默认静默）
     "TG_PollingTimeout": 10,
     "TG_OnlyToday": True,           # 只处理当天（本地时区 00:00 起）的消息，跳过离线期间积压的旧消息
@@ -43,7 +47,10 @@ DEFAULTS: dict[str, Any] = {
 }
 
 BOOL_KEYS = {"TG_OnlyToday", "TG_ReplyUnauthorized"}
-INT_KEYS = {"QL_Timeout", "TG_PollingTimeout"}
+CLAMP_KEYS: dict[str, tuple[int, int, int]] = {
+    "TG_PollingTimeout": (1, 60, 10),
+    "QL_Timeout": (2, 120, 15),
+}
 STR_KEYS = {
     "TG_BotToken", "TG_AllowedUsers", "TG_Proxy", "OutboundProxy",
     "WSKEY_JSKEY_KEYWORDS",
@@ -52,33 +59,31 @@ STR_KEYS = {
     "CK_RunCronIDs", "CK_RunScript", "CK_RunScriptPath",
 }
 
-ENV_OVERRIDES = {
-    "TG_BotToken": "JDBOT_TG_BOT_TOKEN",
-    "TG_AllowedUsers": "JDBOT_TG_ALLOWED_USERS",
-    "QL_URL": "JDBOT_QL_URL",
-    "QL_ClientID": "JDBOT_QL_CLIENT_ID",
-    "QL_ClientSecret": "JDBOT_QL_CLIENT_SECRET",
-    "QL_Token": "JDBOT_QL_TOKEN",
-}
+
+def data_dir() -> Path:
+    """运行数据目录：项目根目录下的 data/（保存 Config.yaml 与 tg_offset.txt）。"""
+    return BASE_DIR / "data"
 
 
 def config_path() -> Path:
-    """默认读取项目根目录 Config.yaml；兼容旧的小写 config.yaml（仅默认路径不存在时回退）。"""
-    p = os.environ.get("JDBOT_CONFIG")
-    if p:
-        return Path(p)
-    primary = BASE_DIR / "Config.yaml"
-    if not primary.exists():
-        legacy = BASE_DIR / "config.yaml"
-        if legacy.exists():
-            return legacy
-    return primary
+    """配置文件路径：数据目录下的 Config.yaml（即 data/Config.yaml）。"""
+    return data_dir() / CONFIG_FILENAME
 
 
-def data_dir() -> Path:
-    """运行数据目录（轮询 offset 等）；可用 JDBOT_DATA_DIR 覆盖。"""
-    p = os.environ.get("JDBOT_DATA_DIR")
-    return Path(p) if p else BASE_DIR / "data"
+def ensure_config(path: str | Path | None = None) -> tuple[Path, bool]:
+    """确保配置文件存在：缺失时自动从 config.example.yaml 复制模板（父目录自动创建）。
+
+    返回 ``(配置文件路径, 是否新建)``。若目标已存在（哪怕误建成目录）则原样返回，由 ``Config`` 加载时报错。
+    """
+    target = Path(path) if path is not None else config_path()
+    if target.exists():
+        return target, False
+    template = BASE_DIR / TEMPLATE_FILENAME
+    if not template.is_file():
+        raise ConfigError(f"缺少配置模板 {template}，无法自动生成 {target}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(template, target)
+    return target, True
 
 
 def _as_bool(v: Any) -> bool:
@@ -94,34 +99,32 @@ class ConfigError(ValueError):
 class Config:
     def __init__(self, path: str | Path | None = None):
         self.path = Path(path) if path else config_path()
-        self._lock = threading.RLock()
-        self._data: dict[str, Any] = {}
         self.unknown_keys: list[str] = []
-        self.reload()
+        self._data: dict[str, Any] = {}
+        self._load()
 
-    def reload(self) -> dict[str, Any]:
-        with self._lock:
-            disk: dict[str, Any] = {}
-            if self.path.exists():
-                try:
-                    loaded = yaml.safe_load(self.path.read_text(encoding="utf-8"))
-                except yaml.YAMLError as exc:
-                    raise ConfigError(f"{self.path.name} 解析失败：{exc}") from exc
-                if loaded is not None and not isinstance(loaded, dict):
+    def _load(self) -> None:
+        disk: dict[str, Any] = {}
+        if self.path.exists() and self.path.is_dir():
+            raise ConfigError(
+                f"配置路径 {self.path} 是目录而不是文件；请删除该目录，"
+                "并从 config.example.yaml 复制出 Config.yaml 文件"
+            )
+        if self.path.exists():
+            try:
+                loaded = yaml.safe_load(self.path.read_text(encoding="utf-8"))
+            except yaml.YAMLError as exc:
+                raise ConfigError(f"{self.path.name} 解析失败：{exc}") from exc
+            if loaded is not None:
+                if not isinstance(loaded, dict):
                     raise ConfigError(f"{self.path.name} 顶层必须是键值映射（key: value）")
-                if isinstance(loaded, dict):
-                    disk = loaded
-            self.unknown_keys = sorted(str(k) for k in disk if k not in DEFAULTS)
-            merged = copy.deepcopy(DEFAULTS)
-            for k, v in disk.items():
-                if k in DEFAULTS:
-                    merged[k] = v
-            for key, env in ENV_OVERRIDES.items():
-                val = os.environ.get(env, "").strip()
-                if val:
-                    merged[key] = val
-            self._data = self._normalize(merged)
-            return copy.deepcopy(self._data)
+                disk = loaded
+        self.unknown_keys = sorted(str(k) for k in disk if k not in DEFAULTS)
+        merged = copy.deepcopy(DEFAULTS)
+        for k, v in disk.items():
+            if k in DEFAULTS:
+                merged[k] = v
+        self._data = self._normalize(merged)
 
     @staticmethod
     def _clamp(value: Any, lo: int, hi: int, default: int) -> int:
@@ -134,30 +137,23 @@ class Config:
     def _normalize(self, data: dict[str, Any]) -> dict[str, Any]:
         out: dict[str, Any] = {}
         for k, default in DEFAULTS.items():
-            v = data.get(k, copy.deepcopy(default))
+            v = data.get(k, default)
             if k in BOOL_KEYS:
-                out[k] = copy.deepcopy(default) if v is None else _as_bool(v)
-            elif k in INT_KEYS:
-                try:
-                    out[k] = int(v)
-                except (TypeError, ValueError):
-                    out[k] = int(default)
+                out[k] = default if v is None else _as_bool(v)
             else:
                 out[k] = "" if v is None else v
         for k in STR_KEYS:
             out[k] = str(out.get(k) or "").strip()
         out["QL_URL"] = out["QL_URL"].rstrip("/")
-        out["TG_PollingTimeout"] = self._clamp(out.get("TG_PollingTimeout"), 1, 60, 10)
-        out["QL_Timeout"] = self._clamp(out.get("QL_Timeout"), 2, 120, 15)
+        for k, (lo, hi, default) in CLAMP_KEYS.items():
+            out[k] = self._clamp(out.get(k), lo, hi, default)
         return out
 
     def get(self, key: str, default: Any = None) -> Any:
-        with self._lock:
-            return self._data.get(key, default)
+        return self._data.get(key, default)
 
     def as_dict(self) -> dict[str, Any]:
-        with self._lock:
-            return copy.deepcopy(self._data)
+        return copy.deepcopy(self._data)
 
     @staticmethod
     def validate(cfg: dict[str, Any]) -> list[str]:
@@ -165,12 +161,16 @@ class Config:
         problems: list[str] = []
         if not str(cfg.get("TG_BotToken") or "").strip():
             problems.append("TG_BotToken 未配置")
-        if not str(cfg.get("TG_AllowedUsers") or "").strip():
-            problems.append("TG_AllowedUsers 未配置（填 Telegram 数字用户 ID / 用户名，或 @all）")
+        if not split_list(cfg.get("TG_AllowedUsers")):
+            problems.append("TG_AllowedUsers 未配置（填 Telegram 数字用户 ID / 用户名，逗号分隔）")
         if cfg.get("QL_URL") and not str(cfg["QL_URL"]).startswith(("http://", "https://")):
             problems.append("QL_URL 需以 http:// 或 https:// 开头")
         if not cfg.get("QL_URL"):
             problems.append("QL_URL 未配置（如 http://192.168.10.240:5700）")
         if not (cfg.get("QL_Token") or (cfg.get("QL_ClientID") and cfg.get("QL_ClientSecret"))):
             problems.append("青龙凭据未配置（QL_Token 或 QL_ClientID + QL_ClientSecret）")
+        ck_env = str(cfg.get("QL_CKEnvName") or "JD_COOKIE")
+        wsk_env = str(cfg.get("QL_WSCKEnvName") or "JD_WSCK")
+        if ck_env == wsk_env:
+            problems.append("QL_CKEnvName 与 QL_WSCKEnvName 不能相同")
         return problems

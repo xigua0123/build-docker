@@ -12,14 +12,14 @@ jdbot 项目的长期维护位置：托管于 [xigua0123/build-docker](https://g
 - 轮询失败自动退避：网络异常 / API 返回 `ok:false`（token 错误 401、webhook 冲突 409、限流 429 等）指数退避 2s→60s，429 遵循 `retry_after`，不会空转刷请求
 - 启动自检：`getMe` 校验 token 与代理连通性（失败直接退出并提示），`deleteWebhook` 清理已有 webhook 避免 `getUpdates` 409
 - `TG_OnlyToday: true`（默认开启）：只处理当天（运行机器本地时区 00:00 起）的消息，离线期间积压的旧消息跳过不处理（offset 照常推进，不会重复拉取）。设为 `false` 时首次启动会处理 Telegram 保留的约 24 小时历史消息
-- 白名单 `TG_AllowedUsers`：支持 Telegram 数字用户 ID 或用户名（可带 `@`，忽略大小写），逗号分隔；`@all` / `*` 允许所有人；留空 = 拒绝所有人（启动校验报错）。白名单外用户默认静默丢弃（仅记日志），可用 `TG_ReplyUnauthorized: true` 打开“无权访问”提示回复
+- 白名单 `TG_AllowedUsers`：支持 Telegram 数字用户 ID 或用户名（可带 `@`，忽略大小写），逗号分隔；仅显式匹配、无通配符；留空 = 拒绝所有人（启动校验报错）。白名单外用户默认静默丢弃（仅记日志），可用 `TG_ReplyUnauthorized: true` 打开“无权访问”提示回复
 - 指令只有 `/ck`：支持群聊 `/ck@机器人名 <内容>`、行首 `@机器人 /ck <内容>`，也支持 `/ck` 后直接换行粘贴多行凭据；解析凭据写入青龙，**成功入库后自动运行青龙内指定定时任务或脚本**（`CK_RunCronIDs` / `CK_RunScript` 配置）；入库摘要与联动执行结果（含失败原因）会一起回复，联动失败不会掩盖入库结果
 - 直接发送凭据文本 / JSON（不含 `/ck` 前缀）也会入库但不触发联动任务；群聊里的非凭据闲聊不回复，避免刷屏
 - 收到的文本 / JSON 按 ifox 同源规则解析 CK / wskey / jskey，自动写入青龙环境变量：
-  - CK → `JD_COOKIE`（值 `pt_key=..;pt_pin=<urlencoded>;`）
-  - **wskey / jskey 统一写完整文本** → `JD_WSCK`（`pin=..;wskey=..;` 或 `pin=..;jskey=..;`）
+  - CK → `JD_COOKIE`：输入 `pt_pin=...;pt_key=...;` 或 `pin=...;pt_key=...;`（任意顺序）统一识别为 CK，输出 `pt_pin=<urlencoded>;pt_key=...;`
+  - **wskey / jskey 统一写完整文本** → `JD_WSCK`：输入 `pin=...;wskey=...;` 或 `pt_pin=...;wskey=...;` 统一识别为 wskey，按规则输出 `pin=...;wskey=...;` 或 `pin=...;jskey=...;`
   - **wskey → jskey 关键字改写**：由配置 `WSKEY_JSKEY_KEYWORDS`（`|` 分隔）控制；命中关键字或原文写成 `jskey=` 时改写为 `pin=xxx;jskey=xxx;`，见下文
-  - 按 pin 匹配已有环境变量，命中更新（并置为启用 `status=0`）、未命中新增，不产生重复；旧版只存裸 token 的 `JD_WSCK` 也会按 token 相等识别更新为完整文本
+  - 按 pin 匹配已有环境变量：命中时**只覆盖变量值**（`PUT /open/envs` 仅提交 `id/name/value`，原有备注 remarks、标签 labels 保持不变）；若原变量处于禁用状态，再调用 `PUT /open/envs/enable`（请求体为 ID 数组）将其重新启用，同样不动备注与标签；未命中才新增（新变量备注写 pin），不产生重复。旧版只存裸 token 的 `JD_WSCK` 也会按 token 相等识别并只更新值
 - 日志脱敏：`pt_key` / `wskey` / `jskey` 自动打码（普通 `key=value` 与 JSON `"key":"value"` 两种写法均覆盖），只保留 pin
 
 ## 解析规则（与 ifox 同源）
@@ -33,11 +33,11 @@ jdbot 项目的长期维护位置：托管于 [xigua0123/build-docker](https://g
 
 ### wskey → jskey 关键字改写：`WSKEY_JSKEY_KEYWORDS`
 
-代码中**不再内置任何关键字**（原内置的“特价”规则已移除），是否改写完全由配置文件 `Config.yaml` 中的 `WSKEY_JSKEY_KEYWORDS` 决定。
+代码中**不再内置任何关键字**（原内置的“特价”规则已移除），是否改写完全由配置文件 `data/Config.yaml` 中的 `WSKEY_JSKEY_KEYWORDS` 决定。
 
 | 项目 | 规则 |
 |---|---|
-| 配置项 | `WSKEY_JSKEY_KEYWORDS`，位于 `Config.yaml`（示例见 `config.example.yaml`） |
+| 配置项 | `WSKEY_JSKEY_KEYWORDS`，位于 `data/Config.yaml`（示例见 `config.example.yaml`） |
 | 读取方式 | 启动时随 `Config` 加载；`jdbot/credentials.py` 的 `jskey_keywords_from_cfg(cfg)` 在每个入口（`/ck`、普通凭据消息、`ingest_to_qinglong`）读取并解析，无需重启外的手工操作 |
 | 配置格式 | 关键字词用 `\|` 分隔（兼容全角 `｜`），例如 `"特价|促销|优惠"`；首尾空白忽略、空项丢弃、大小写不敏感去重（保序） |
 | 默认值 | `""`（空）= 不按关键字触发；`config.example.yaml` 里给出示例值 `"特价"` |
@@ -46,7 +46,7 @@ jdbot 项目的长期维护位置：托管于 [xigua0123/build-docker](https://g
 | 输出格式 | 命中时统一输出 `pin=<pin>;jskey=<token>;`（`key_name="jskey"`）；未命中且原写法非 `jskey=` 时保持 `pin=<pin>;wskey=<token>;`（`key_name="wskey"`） |
 | 去重/不重复前缀 | 输出值始终由 `pin` + 纯 `token` 重新拼装（若 token 本身是完整文本会先抽出纯 token），不会叠成 `pin=xxx;jskey=pin=xxx;...`；同一 `(类型, pin)` 只保留一条（先出现 `wskey=` 后又出现 `jskey=` 时优先保留 `jskey`）；写入青龙按 pin 命中更新，不重复新增变量 |
 
-示例（`Config.yaml` 片段）：
+示例（`data/Config.yaml` 片段）：
 
 ```yaml
 WSKEY_JSKEY_KEYWORDS: "特价|促销|优惠"
@@ -63,40 +63,43 @@ WSKEY_JSKEY_KEYWORDS: "特价|促销|优惠"
 git clone -b jdbot https://github.com/xigua0123/build-docker.git   # 或直接使用本地目录
 cd build-docker
 pip install -r requirements.txt
-copy config.example.yaml Config.yaml   # 填写 TG_BotToken、TG_AllowedUsers、QL_URL、QL_ClientID/Secret（或 QL_Token）
+python main.py   # 首次运行会在 data/ 下自动复制生成 Config.yaml（必填项为空会提示后退出）
+# 编辑 data/Config.yaml 填写 TG_BotToken、TG_AllowedUsers、QL_URL、QL_ClientID/Secret（或 QL_Token）
 python main.py
 ```
 
-（Linux / macOS 用 `cp config.example.yaml Config.yaml`。）
+首次启动若 `data/Config.yaml` 不存在，程序会自动从 `config.example.yaml` 复制一份模板；也可以手动复制：`copy config.example.yaml data\Config.yaml`（Linux / macOS：`cp config.example.yaml data/Config.yaml`）。
 
 在 Telegram 中给机器人发消息即可：直接粘贴 wskey / CK 文本或 JSON 自动入库；`/ck <内容>` 入库成功后还会联动运行配置的任务/脚本。处理结果会回复到发起会话（含 pin 与环境变量名），建议在私聊中发送凭据，避免在群聊暴露。
 
-环境变量覆盖（可选）：`JDBOT_TG_BOT_TOKEN` / `JDBOT_TG_ALLOWED_USERS` / `JDBOT_QL_URL` / `JDBOT_QL_CLIENT_ID` / `JDBOT_QL_CLIENT_SECRET` / `JDBOT_QL_TOKEN`；配置文件路径可用 `JDBOT_CONFIG` 指定（默认项目根目录 `Config.yaml`，兼容旧的小写 `config.yaml` 回退）；运行数据目录可用 `JDBOT_DATA_DIR` 指定（默认项目下 `data/`）。
+## 配置来源
+
+配置**只来自 `data/Config.yaml`**（程序不读取任何环境变量、没有路径覆盖开关）：默认位于项目根目录下的 `data/Config.yaml`，容器内固定为 `/app/data/Config.yaml`；轮询 offset 也存在同一目录的 `data/tg_offset.txt`。
 
 ### Docker Compose 部署
 
-仓库根目录已包含 `docker-compose.yml`，使用 Docker Hub 镜像 `xigua0123/jdbot:latest`（支持 amd64 / arm64）。在部署目录准备 `Config.yaml` 与 `data/` 后执行：
+仓库根目录已包含 `docker-compose.yml`，使用 Docker Hub 镜像 `xigua0123/jdbot:latest`（支持 amd64 / arm64）。数据卷 `./data` 同时保存 `Config.yaml` 与 `tg_offset.txt`，**无需预先准备配置文件**：
 
 ```bash
-mkdir -p data
-cp config.example.yaml Config.yaml   # 填写配置
 docker compose up -d
 docker compose logs -f jdbot
 ```
 
-- 挂载：`./Config.yaml → /app/Config.yaml`（只读，容器内默认配置路径）、`./data → /app/data`（保存 `tg_offset.txt`）
-- 不需要映射任何端口（Telegram 长轮询只出站）；代理在 `Config.yaml` 的 `TG_Proxy` / `OutboundProxy` 配置
-- 更新镜像：`docker compose pull && docker compose up -d`；`./data` 保留 offset 不丢失
-- `Config.yaml` 里的 `QL_URL` 不要写 `127.0.0.1`（容器内指向容器自己），应填宿主机/局域网 IP，如 `http://192.168.10.240:5700`
+- 首次启动若 `data/Config.yaml` 不存在，镜像内的 `config.example.yaml` 会自动复制一份到 `/app/data/Config.yaml`（宿主机即 `./data/Config.yaml`）；此时必填项为空，容器会提示“已生成默认配置 ... 请填写后重新启动”并退出，属正常现象
+- 编辑宿主机的 `data/Config.yaml` 填写 `TG_BotToken`、`TG_AllowedUsers`、`QL_URL`、青龙凭据后，执行 `docker compose restart jdbot`（或 `docker compose up -d`）即可
+- 只挂载 `./data → /app/data`（保存 `Config.yaml` 与 `tg_offset.txt`），不再单独挂载配置文件；容器内默认读取 `/app/data/Config.yaml`
+- 不需要映射任何端口（Telegram 长轮询只出站）；代理在 `data/Config.yaml` 的 `TG_Proxy` / `OutboundProxy` 配置
+- 更新镜像：`docker compose pull && docker compose up -d`；`./data` 保留 `Config.yaml` 与 offset 不丢失
+- `data/Config.yaml` 里的 `QL_URL` 不要写 `127.0.0.1`（容器内指向容器自己），应填宿主机/局域网 IP，如 `http://192.168.10.240:5700`
 
-### Config.yaml 配置项参考
+### data/Config.yaml 配置项参考
 
-`config.example.yaml` 只保留简短的关键注释与示例值（`Config.yaml` 原生支持 `#` 注释）；每个配置项的详细说明见下表与下方「配置细节」。示例中 `WSKEY_JSKEY_KEYWORDS` 为 `"特价"`，代码默认值为空：
+`config.example.yaml` 是配置模板，只保留简短的关键注释与示例值（YAML 原生支持 `#` 注释）；每个配置项的详细说明见下表与下方「配置细节」。示例中 `WSKEY_JSKEY_KEYWORDS` 为 `"特价"`，代码默认值为空：
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
 | `TG_BotToken` | `""` | @BotFather 创建机器人的 token（必填） |
-| `TG_AllowedUsers` | `""` | 入站白名单：Telegram 数字用户 ID 或用户名（可带 `@`），逗号分隔；`@all` / `*` 允许所有人；留空 = 拒绝所有人（启动校验报错） |
+| `TG_AllowedUsers` | `""` | 入站白名单：Telegram 数字用户 ID 或用户名（可带 `@`），逗号分隔；仅显式匹配，无通配符；留空 = 拒绝所有人（启动校验报错） |
 | `TG_ReplyUnauthorized` | `false` | 白名单外用户发消息时是否回复“无权访问”（默认静默丢弃） |
 | `TG_PollingTimeout` | `10` | `getUpdates` 长轮询挂住时长（秒，1–60） |
 | `TG_OnlyToday` | `true` | 只处理当天（本地时区 00:00 起）的消息，跳过离线积压的旧消息 |
@@ -116,16 +119,16 @@ docker compose logs -f jdbot
 
 **配置细节**
 
-- **必填项**：`TG_BotToken`、`TG_AllowedUsers`、`QL_URL` 以及青龙凭据（`QL_ClientID` + `QL_ClientSecret` 或 `QL_Token`）；缺失时启动直接报错退出。`Config.yaml` 不存在时按空配置处理（同样触发上述校验）。
-- **`TG_AllowedUsers`**：数字用户 ID 与用户名（忽略大小写、可带 `@`）都可写，支持逗号 / 分号 / 空白分隔（如 `123456789,@alice`）；`@all` 或 `*` 允许任何人（启动会打印安全警告）；留空 = 拒绝所有人（启动报错）。白名单外用户默认静默丢弃，仅记日志；`TG_ReplyUnauthorized: true` 时回复“无权访问”。
+- **必填项**：`TG_BotToken`、`TG_AllowedUsers`、`QL_URL` 以及青龙凭据（`QL_ClientID` + `QL_ClientSecret` 或 `QL_Token`）；缺失时启动直接报错退出。`data/Config.yaml` 不存在时，首次启动会自动从 `config.example.yaml` 复制模板（父目录自动创建），随后因必填项为空报错退出并提示配置文件路径；填写后重新启动即可。
+- **`TG_AllowedUsers`**：数字用户 ID 与用户名（忽略大小写、可带 `@`）都可写，支持逗号 / 分号 / 空白分隔（如 `123456789,@alice`）；仅按显式列出的值匹配，不支持任何通配符；留空 = 拒绝所有人（启动报错）。白名单外用户默认静默丢弃，仅记日志；`TG_ReplyUnauthorized: true` 时回复“无权访问”。
 - **`TG_OnlyToday`**：按运行机器本地时区当天 00:00 判断，只处理当天消息，离线积压的旧消息跳过但 offset 照常推进，不会重复拉取；跨天 00:00 前一刻发出、稍晚到达的消息也可能被跳过；设为 `false` 时首次启动会处理 Telegram 保留的约 24 小时历史消息。
 - **`TG_PollingTimeout` / `QL_Timeout`**：超出范围自动钳制（1–60 秒 / 2–120 秒），非数字回落默认值。
 - **代理**：`TG_Proxy` 仅作用于 Telegram，留空回退 `OutboundProxy`；`QL_Proxy` 仅作用于青龙（留空直连）。`socks5h://` 会被自动转成 `socks5://` 交给 httpx；`TG_Proxy` / `OutboundProxy` 支持 `http://`、`https://`、`socks5://`、`socks5h://`。
 - **`WSKEY_JSKEY_KEYWORDS`**：代码默认 `""`（不按关键字触发，仅 `jskey=` 写法触发改写）；示例配置写 `"特价"` 保留旧行为。匹配规则、输出格式与防重复说明见上文《wskey → jskey 关键字改写》。
 - **青龙凭据**：`QL_ClientID` + `QL_ClientSecret` 来自青龙「系统设置 → 应用设置」；只入库凭据勾选 `envs` 权限，需要 `/ck` 联动任务/脚本再勾 `crons` / `scripts`。`QL_Token` 为静态 token，二选一；两者都填时优先使用 `QL_Token`。
-- **`QL_CKEnvName` / `QL_WSCKEnvName`**：默认 `JD_COOKIE` / `JD_WSCK`。写入时按 pin 匹配已有环境变量（命中更新并置为启用 `status=0`，未命中新增），不产生重复；旧版只存裸 token 的 `JD_WSCK` 也会按 token 相等识别更新为完整文本。
+- **`QL_CKEnvName` / `QL_WSCKEnvName`**：默认 `JD_COOKIE` / `JD_WSCK`。写入时按 pin 匹配已有环境变量：命中时只提交 `id / name / value` 覆盖值（不携带 `remarks` / `labels` / `status`，保留原备注与标签）；若原变量被禁用（`status != 0`），再调用 `PUT /open/envs/enable` 启用（`status=0`），仍不动备注与标签；未命中则新增（备注写 pin），不产生重复。旧版只存裸 token 的 `JD_WSCK` 也会按 token 相等识别并只更新值。
 - **`CK_RunCronIDs` / `CK_RunScript` / `CK_RunScriptPath`**：只在 `/ck` 入库成功（所有解析条目都写入成功）后触发；直接发送凭据（不带 `/ck`）只入库不触发。`CK_RunCronIDs` 仅接受正整数，非法值会被忽略并在回复中提示；`CK_RunScriptPath` 留空用青龙 scripts 根目录；都不填则仅入库。
-- **环境变量覆盖**：`JDBOT_TG_BOT_TOKEN`、`JDBOT_TG_ALLOWED_USERS`、`JDBOT_QL_URL`、`JDBOT_QL_CLIENT_ID`、`JDBOT_QL_CLIENT_SECRET`、`JDBOT_QL_TOKEN` 优先级高于 `Config.yaml`；配置文件路径可用 `JDBOT_CONFIG` 指定，数据目录可用 `JDBOT_DATA_DIR` 指定。
+- **配置来源**：只读取 `data/Config.yaml`（容器内 `/app/data/Config.yaml`），不读取环境变量、不支持通过环境变量覆盖配置或改变配置/数据目录路径。
 - **未知配置项与错误处理**：未识别的键（如拼写错误）启动时打印提示并忽略，不会报错退出；YAML 语法错误或顶层不是键值映射时报错退出。
 
 ### 代理（Alpine 等无法直连 Telegram 的环境）
@@ -157,19 +160,19 @@ docker compose logs -f jdbot
 jdbot/
 ├── .github/workflows/
 │   └── build-jdbot.yml   # 推送到 jdbot 分支时自动调用 main 上的镜像构建（workflow_call）
-├── docker-compose.yml    # Docker Compose 部署（挂载 Config.yaml 与 data/）
-├── main.py               # 入口：校验配置 → Telegram 连通性检查 → 青龙测试 → 长轮询
-├── config.example.yaml   # 配置示例（逐项注释，复制为 Config.yaml）
+├── docker-compose.yml    # Docker Compose 部署（只挂载 data/，Config.yaml 自动生成其中）
+├── main.py               # 入口：校验/生成配置 → Telegram 连通性检查 → 青龙测试 → 长轮询
+├── config.example.yaml   # 默认配置模板（首次启动自动复制为 data/Config.yaml）
 ├── requirements.txt
 └── jdbot/
-    ├── config.py         # YAML 配置加载（支持 # 注释）、环境变量覆盖、数值钳制与未知键检测
+    ├── config.py         # YAML 配置加载（支持 # 注释）、数值钳制与未知键检测
     ├── telegram.py       # Telegram 长轮询渠道（退避、启动检查、原子 offset、连接复用）
     ├── bot.py            # 白名单 + /ck 指令 + 凭据识别入口 + 联动任务
     ├── credentials.py    # CK/wskey/jskey → 青龙下发（解析同源；wskey 写完整文本；脱敏含 JSON）
     ├── qinglong.py       # 青龙 OpenAPI 客户端（envs / crons run / scripts run / test）
     ├── jd_common.py      # 解析规则（与 ifox-send / ifox 同源；关键字改写由配置传入）
     ├── http.py           # httpx 客户端工厂（原样保留）
-    └── security.py       # 白名单判定（数字 ID / 用户名 / @all）
+    └── security.py       # 白名单判定（仅显式数字 ID / 用户名，无通配符）
 ```
 
 ## 与原项目的差异（按需求精简/调整）
@@ -180,4 +183,4 @@ jdbot/
 - **已移除 AutoConvertWskey**（GenToken 换 CK）及 H5ST 签名相关代码；`jd_wskey.py` / `h5st.py` 不再保留
 - **已移除内置的“特价”关键字规则**：wskey → jskey 关键字改写完全由 `WSKEY_JSKEY_KEYWORDS` 配置控制（`|` 分隔、子串忽略大小写；留空则仅 `jskey=` 写法触发）；`jskey=` 的识别与改写行为保留
 - 消息不落库，仅输出脱敏日志；轮询 offset 存文本文件
-- 新增：启动 `getMe`/`deleteWebhook` 检查、轮询失败退避（含 429 `retry_after`）、用户名白名单、`/ck@bot` 与多行 `/ck` 支持、JSON 凭据日志脱敏、更新环境变量时置为启用、`TG_ReplyUnauthorized` 开关、`JDBOT_TG_ALLOWED_USERS` / `JDBOT_DATA_DIR`
+- 新增：启动 `getMe`/`deleteWebhook` 检查、轮询失败退避（含 429 `retry_after`）、用户名白名单、`/ck@bot` 与多行 `/ck` 支持、JSON 凭据日志脱敏、`TG_ReplyUnauthorized` 开关；配置只读 `data/Config.yaml`（已移除全部 `JDBOT_*` 环境变量覆盖与路径覆盖）；已有环境变量更新仅覆盖值（保留备注与标签，禁用变量单独调用 enable 接口启用）

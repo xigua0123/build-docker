@@ -10,10 +10,33 @@ import time
 from typing import Any
 
 from .http import new_client
+from .security import split_list
 
 
 class QingLongError(Exception):
     pass
+
+
+def parse_cron_ids(value: Any) -> tuple[list[int], list[str]]:
+    """把任务 ID 配置/列表拆成 (合法正整数列表, 非法值列表)，按整数去重保序。"""
+    if isinstance(value, (list, tuple, set)):
+        raw: list[str] = []
+        for item in value:
+            raw.extend(split_list(item))
+    else:
+        raw = split_list(value)
+    clean: list[int] = []
+    seen: set[int] = set()
+    bad: list[str] = []
+    for s in raw:
+        if s.isdigit() and int(s) > 0:
+            n = int(s)
+            if n not in seen:
+                seen.add(n)
+                clean.append(n)
+        else:
+            bad.append(s)
+    return clean, bad
 
 
 class QingLongClient:
@@ -74,6 +97,8 @@ class QingLongClient:
             data = resp.json()
         except Exception as exc:  # noqa: BLE001
             raise QingLongError(f"连接青龙失败：{exc}") from exc
+        if not isinstance(data, dict):
+            raise QingLongError("青龙认证失败：返回非对象 JSON 数据")
         if str(data.get("code")) not in {"200", "0"} or not isinstance(data.get("data"), dict):
             raise QingLongError(f"青龙认证失败：{data.get('message') or data}")
         token = str(data["data"].get("token") or "")
@@ -89,8 +114,8 @@ class QingLongClient:
             raise QingLongError("未配置 QL_URL")
         client = self._client()
         token = await self._token(client)
-        headers = {"Authorization": f"Bearer {token}"}
         for attempt in range(2):
+            headers = {"Authorization": f"Bearer {token}"}
             try:
                 resp = await client.request(
                     method, f"{self.url}{path}", params=params, json=json_body, headers=headers
@@ -99,7 +124,6 @@ class QingLongClient:
                 raise QingLongError(f"连接青龙失败：{exc}") from exc
             if resp.status_code == 401 and not self.static_token and attempt == 0:
                 token = await self._token(client, force=True)
-                headers = {"Authorization": f"Bearer {token}"}
                 continue
             if resp.status_code >= 400:
                 raise QingLongError(f"青龙返回 HTTP {resp.status_code}：{resp.text[:160]}")
@@ -109,10 +133,11 @@ class QingLongClient:
                 data = resp.json()
             except ValueError as exc:
                 raise QingLongError("青龙返回非 JSON 数据") from exc
+            if not isinstance(data, dict):
+                raise QingLongError("青龙返回非对象 JSON 数据")
             if str(data.get("code", "200")) in {"200", "0"}:
                 return data.get("data")
             raise QingLongError(f"青龙接口错误：{data.get('message') or data}")
-        raise QingLongError("青龙请求失败")
 
     async def test(self) -> tuple[bool, str]:
         try:
@@ -122,12 +147,8 @@ class QingLongClient:
         except QingLongError as exc:
             return False, str(exc)
 
-    async def run_crons(self, ids: list[int]) -> Any:
-        clean: list[int] = []
-        for i in ids:
-            s = str(i).strip()
-            if s.isdigit() and int(s) > 0:
-                clean.append(int(s))
+    async def run_crons(self, ids: Any) -> Any:
+        clean, _bad = parse_cron_ids(ids)
         if not clean:
             raise QingLongError("请提供有效的定时任务 ID（正整数）")
         return await self._request("PUT", "/open/crons/run", json_body=clean)
@@ -167,8 +188,35 @@ class QingLongClient:
             return data[0] if data else None
         return data
 
-    async def update_env(self, env_id: Any, name: str, value: str, remarks: str = "",
-                         status: int = 0) -> Any:
+    async def update_env(self, env_id: Any, name: str, value: str) -> Any:
+        """只覆盖环境变量的值：请求体仅含 id / name / value。
+
+        不提交 remarks、labels、status：青龙服务端在缺少 remarks / labels 时会保留变量原有的
+        备注与标签；如需启用已禁用的变量，另调用 ``enable_envs()``。
+        """
         return await self._request("PUT", "/open/envs", json_body={
-            "id": env_id, "name": name, "value": value, "remarks": remarks, "status": status,
+            "id": env_id, "name": name, "value": value,
         })
+
+    async def enable_envs(self, ids: list[Any]) -> Any:
+        """启用环境变量（青龙 PUT /open/envs/enable，请求体为 ID 数组）。
+
+        该接口只修改 status=0，不影响备注、标签和变量值。
+        """
+        body: list[int] = []
+        seen: set[int] = set()
+        for x in ids:
+            if isinstance(x, bool):
+                continue
+            if isinstance(x, (int, float)):
+                n = int(x)
+            elif str(x).strip().isdigit():
+                n = int(str(x).strip())
+            else:
+                continue
+            if n > 0 and n not in seen:
+                seen.add(n)
+                body.append(n)
+        if not body:
+            return None
+        return await self._request("PUT", "/open/envs/enable", json_body=body)

@@ -1,4 +1,4 @@
-"""入站白名单判定（与 ifox-send 同源，支持数字用户 ID 与用户名）。"""
+"""入站白名单判定（支持 Telegram 数字用户 ID 与用户名，仅显式匹配，无通配符）。"""
 
 from __future__ import annotations
 
@@ -21,26 +21,17 @@ def _norm(value: object) -> str:
     return str(value or "").strip().lstrip("@").lower()
 
 
-def senders_allowed(senders: Iterable[object], global_allow: object,
-                    channel_allow: object = "") -> bool:
-    """白名单判定。
+def senders_allowed(senders: Iterable[object], allow: object) -> bool:
+    """白名单判定：仅按显式列出的数字用户 ID / 用户名匹配，不支持任何通配符。
 
-    * 频道级留空则沿用全局；``@all`` / ``*`` 表示允许所有人；普通用户名 ``all`` 不误判；
     * 数字 Telegram 用户 ID 精确匹配，用户名忽略大小写与前导 ``@``；
     * 空白名单 = 拒绝所有人（fail-closed）。
     """
-    allow = split_list(channel_allow) or split_list(global_allow)
-    if not allow:
+    allowed = split_list(allow)
+    if not allowed:
         return False
     normalized = [_norm(s) for s in senders if str(s or "").strip()]
     if not normalized:
         return False
-    if any(x in {"@all", "*"} for x in allow):
-        return True
-    allowed = {_norm(x) for x in allow}
-    return any(s in allowed for s in normalized)
-
-
-def sender_allowed(sender: str, global_allow: object, channel_allow: object = "") -> bool:
-    """单标识白名单判定（向后兼容）。"""
-    return senders_allowed([sender], global_allow, channel_allow)
+    allowed_norm = {_norm(x) for x in allowed}
+    return any(s in allowed_norm for s in normalized)

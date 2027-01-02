@@ -11,14 +11,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from .config import Config
+from .credentials import mask_secret_text
 from .http import new_client
-from .security import split_list
 
 log = logging.getLogger("jdbot.telegram")
 API = "https://api.telegram.org"
@@ -39,11 +39,9 @@ class InboundMessage:
     user_id: str
     chat_id: str
     text: str
-    msgid: str = ""
     sender_name: str = ""
     username: str = ""
     chat_type: str = ""
-    extra: dict[str, Any] = field(default_factory=dict)
 
 
 class TelegramBot:
@@ -51,7 +49,6 @@ class TelegramBot:
         self.cfg = cfg
         self.offset_file = Path(offset_file)
         self.running = False
-        self.last_error = ""
         self._client: Any = None
 
     @property
@@ -128,13 +125,10 @@ class TelegramBot:
                         retry_after = float(params["retry_after"])
                     except (TypeError, ValueError):
                         retry_after = None
-            err = TelegramError(
+            raise TelegramError(
                 f"Telegram {method} 失败（HTTP {resp.status_code}）：{desc or str(data)[:160]}",
                 status=resp.status_code, retry_after=retry_after,
             )
-            self.last_error = str(err)
-            raise err
-        self.last_error = ""
         return data
 
     async def check_connection(self) -> tuple[bool, str]:
@@ -142,7 +136,6 @@ class TelegramBot:
         try:
             me = await self.api("getMe", timeout=20.0)
         except TelegramError as exc:
-            self.last_error = str(exc)
             return False, str(exc)
         result = me.get("result") if isinstance(me.get("result"), dict) else {}
         username = str(result.get("username") or "").strip()
@@ -181,7 +174,6 @@ class TelegramBot:
             except asyncio.CancelledError:
                 raise
             except TelegramError as exc:
-                self.last_error = str(exc)
                 if exc.status in (401, 404):
                     wait = 60.0
                     log.error("%s；token 可能无效，%.0f 秒后重试", exc, wait)
@@ -203,59 +195,71 @@ class TelegramBot:
 
             backoff = 2.0
             updates = data.get("result") or []
+            if not isinstance(updates, list):
+                updates = []
             only_today = bool(self.cfg.get("TG_OnlyToday"))
             cutoff = self._today_start() if only_today else 0
             for upd in updates:
                 if not isinstance(upd, dict):
                     continue
                 uid = upd.get("update_id")
-                msg = upd.get("message") or {}
-                text = str(msg.get("text") or "").strip()
-                msg_date = int(msg.get("date") or 0)
-                if not text:
-                    pass  # 非文本消息：仅推进 offset
-                elif cutoff and msg_date and msg_date < cutoff:
-                    log.info("跳过积压旧消息（%s < 当天 00:00）：%s",
-                             datetime.fromtimestamp(msg_date).strftime("%m-%d %H:%M"), text[:80])
-                else:
-                    fro = msg.get("from") or {}
-                    chat = msg.get("chat") or {}
-                    inbound = InboundMessage(
-                        user_id=str(fro.get("id") or ""),
-                        chat_id=str(chat.get("id") or ""),
-                        text=text,
-                        msgid=str(uid or ""),
-                        sender_name=str(fro.get("username") or fro.get("first_name") or ""),
-                        username=str(fro.get("username") or ""),
-                        chat_type=str(chat.get("type") or ""),
-                    )
+                try:
+                    new_offset = int(uid) + 1
+                except (TypeError, ValueError):
+                    log.warning("跳过 update_id 非法的更新：%r", uid)
+                    continue
+                try:
+                    msg = upd.get("message")
+                    msg = msg if isinstance(msg, dict) else {}
+                    raw_date = msg.get("date")
                     try:
-                        await on_message(inbound)
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception:  # noqa: BLE001
-                        # 处理层已捕获常规异常；这里兜底避免单条消息杀死轮询进程
-                        log.exception("处理入站消息异常（该消息不再重试）")
-                if uid is not None:
-                    offset = int(uid) + 1
-                    self._save_offset(offset)
+                        msg_date = int(raw_date or 0)
+                    except (TypeError, ValueError):
+                        msg_date = 0
+                    text = str(msg.get("text") or "").strip()
+                    if not text:
+                        pass  # 非文本消息：仅推进 offset
+                    elif cutoff and msg_date and msg_date < cutoff:
+                        log.info("跳过积压旧消息（%s < 当天 00:00）：%s",
+                                 datetime.fromtimestamp(msg_date).strftime("%m-%d %H:%M"),
+                                 mask_secret_text(text)[:80])
+                    else:
+                        fro = msg.get("from")
+                        fro = fro if isinstance(fro, dict) else {}
+                        chat = msg.get("chat")
+                        chat = chat if isinstance(chat, dict) else {}
+                        inbound = InboundMessage(
+                            user_id=str(fro.get("id") or ""),
+                            chat_id=str(chat.get("id") or ""),
+                            text=text,
+                            sender_name=str(fro.get("username") or fro.get("first_name") or ""),
+                            username=str(fro.get("username") or ""),
+                            chat_type=str(chat.get("type") or ""),
+                        )
+                        try:
+                            await on_message(inbound)
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:  # noqa: BLE001
+                            # 处理层已捕获常规异常；这里兜底避免单条消息杀死轮询进程
+                            log.exception("处理入站消息异常（该消息不再重试）")
+                except Exception:  # noqa: BLE001
+                    log.exception("解析 Telegram update 失败，跳过（update_id=%r）", uid)
+                offset = new_offset
+                self._save_offset(offset)
 
-    async def send(self, text: str, *, chat_id: str = "") -> bool:
-        if not chat_id:
-            pool = split_list(self.cfg.get("TG_AllowedUsers"))
-            chat_id = next((x for x in pool if x.lstrip("-").isdigit()), "")
-        if not chat_id:
-            self.last_error = "Telegram 无可用 chat_id（请填写 TG_AllowedUsers）"
-            log.warning(self.last_error)
+    async def send(self, text: str, *, chat_id: str) -> bool:
+        cid = str(chat_id or "").strip()
+        if not cid:
+            log.warning("Telegram 发送失败：缺少 chat_id")
             return False
         body = str(text or "").strip()[:4000]
         if not body:
             return True
         try:
-            await self.api("sendMessage", {"chat_id": chat_id, "text": body,
+            await self.api("sendMessage", {"chat_id": cid, "text": body,
                                            "disable_web_page_preview": True}, timeout=20.0)
             return True
         except TelegramError as exc:
-            self.last_error = str(exc)
             log.warning("Telegram 回复失败：%s", exc)
             return False

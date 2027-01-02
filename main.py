@@ -1,7 +1,7 @@
 """jdbot 入口：python main.py 启动 Telegram 长轮询。
 
-仅面向局域网使用：无 Web 服务、无数据库；轮询 offset 持久化到 data/tg_offset.txt
-（数据目录可用 JDBOT_DATA_DIR 覆盖）。
+仅面向局域网使用：无 Web 服务、无数据库；配置与轮询 offset 都保存在 data/ 目录下
+（data/Config.yaml 与 data/tg_offset.txt，不读取环境变量）。
 """
 
 from __future__ import annotations
@@ -12,9 +12,8 @@ import sys
 
 from jdbot import __version__
 from jdbot.bot import BotHandler
-from jdbot.config import Config, data_dir
+from jdbot.config import Config, data_dir, ensure_config
 from jdbot.qinglong import QingLongClient
-from jdbot.security import split_list
 from jdbot.telegram import TelegramBot
 
 logging.basicConfig(
@@ -26,13 +25,21 @@ log = logging.getLogger("jdbot.main")
 
 def main() -> None:
     try:
-        cfg = Config()
+        cfg_file, created = ensure_config()
+    except Exception as exc:  # noqa: BLE001
+        print(f"配置初始化失败：{exc}", file=sys.stderr)
+        sys.exit(1)
+    if created:
+        print(f"首次运行：已从 config.example.yaml 生成默认配置 {cfg_file}", flush=True)
+
+    try:
+        cfg = Config(cfg_file)
     except Exception as exc:  # noqa: BLE001
         print(f"配置加载失败：{exc}", file=sys.stderr)
         sys.exit(1)
 
     if cfg.unknown_keys:
-        print("提示：Config.yaml 含未识别配置项，已忽略：" + ", ".join(cfg.unknown_keys),
+        print(f"提示：{cfg_file} 含未识别配置项，已忽略：" + ", ".join(cfg.unknown_keys),
               file=sys.stderr)
 
     problems = Config.validate(cfg.as_dict())
@@ -40,15 +47,13 @@ def main() -> None:
         print("配置不完整：", file=sys.stderr)
         for p in problems:
             print(f"  - {p}", file=sys.stderr)
-        print("请编辑 Config.yaml（可参考 config.example.yaml）后重试。", file=sys.stderr)
+        if created:
+            print(f"已生成默认配置 {cfg_file}，请填写后重新启动。", file=sys.stderr)
+        else:
+            print(f"请编辑 {cfg_file}（可参考 config.example.yaml）后重试。", file=sys.stderr)
         sys.exit(1)
 
-    if any(x in {"@all", "*"} for x in split_list(cfg.get("TG_AllowedUsers"))):
-        print("警告：TG_AllowedUsers 允许所有人（@all/*），任何能找到机器人的人都能写入青龙"
-              "凭据并触发任务，请确认这是有意配置。", file=sys.stderr)
-
     ddir = data_dir()
-    ddir.mkdir(parents=True, exist_ok=True)
     bot = TelegramBot(cfg, ddir / "tg_offset.txt")
     handler = BotHandler(cfg, bot.send)
 

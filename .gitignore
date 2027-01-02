@@ -2,8 +2,6 @@
 __pycache__/
 *.pyc
 data/
-Config.yaml
-config.yaml
 .pytest_cache/
 
 # 测试与开发辅助（不纳入仓库）

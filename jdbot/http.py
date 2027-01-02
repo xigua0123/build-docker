@@ -6,8 +6,6 @@ from typing import Any
 
 import httpx
 
-SOCKS_SCHEMES = ("socks5://", "socks5h://")
-
 
 def proxy_for(value: Any) -> str | None:
     p = str(value or "").strip()

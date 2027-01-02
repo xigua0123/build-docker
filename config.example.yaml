@@ -1,10 +1,9 @@
-# jdbot 配置示例：复制为 Config.yaml 后按需修改；详细说明见 README.md。
-# 也可用 JDBOT_* 环境变量覆盖：JDBOT_TG_BOT_TOKEN / JDBOT_TG_ALLOWED_USERS / JDBOT_QL_URL /
-#   JDBOT_QL_CLIENT_ID / JDBOT_QL_CLIENT_SECRET / JDBOT_QL_TOKEN。
+# jdbot 默认配置模板：首次启动若 data/Config.yaml 不存在会自动复制一份，也可手动复制为 data/Config.yaml 后修改。
+# 详细说明见 README.md；配置只来自本文件，不读取环境变量。
 
 # ── Telegram Bot ──
 TG_BotToken: ""             # @BotFather 获取的 token（必填）
-TG_AllowedUsers: ""         # 白名单：用户 ID / 用户名，逗号分隔；@all 或 * 允许所有人；留空拒绝所有（必填）
+TG_AllowedUsers: ""         # 白名单：用户 ID / 用户名，逗号分隔；仅显式匹配，无通配符；留空拒绝所有（必填）
 TG_ReplyUnauthorized: false # 白名单外用户是否回复“无权访问”（false=静默丢弃）
 TG_PollingTimeout: 10       # getUpdates 长轮询时长（秒，1–60）
 TG_OnlyToday: true          # 只处理当天消息，跳过离线积压的旧消息

@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import logging
 import re
 from typing import Any
 
@@ -25,8 +24,6 @@ from .jd_common import (
     normalize_ck, parse_jskey_keywords, parse_wsck_text,
 )
 from .qinglong import QingLongClient, QingLongError
-
-log = logging.getLogger("jdbot.credentials")
 
 # 日志脱敏正则：兼容普通 key=value / key: value 与 JSON 带引号形式（"pt_key":"..."）。
 # 不复用 jd_common.TOKEN_RE（它不允许键名后出现引号，导致 JSON 凭据无法脱敏）。
@@ -56,23 +53,30 @@ def jskey_keywords_from_cfg(cfg: Any) -> list[str]:
     return parse_jskey_keywords(cfg.get("WSKEY_JSKEY_KEYWORDS"))
 
 
-def _normalize_wskey_entry(ent: dict[str, Any], keyword_hit: bool) -> dict[str, Any]:
+_FULL_WSCK_RE = re.compile(r"(?i)^(?:pin|pt_pin|wskey|jskey|pt_key)\s*=")
+
+
+def _normalize_wskey_entry(ent: dict[str, Any], keyword_hit: bool) -> dict[str, Any] | None:
     """规范化 wskey 条目：按需改写为 jskey，并始终由 pin + 纯 token 重建 wsck。
 
     * ``keyword_hit`` 为真或原条目 key_name 为 jskey 时，输出 ``pin=xxx;jskey=xxx;``；
     * 否则输出 ``pin=xxx;wskey=xxx;``；
     * 若 token 本身是完整文本（例如 JSON 中给的 ``pin=..;wskey=..;``），先提取纯 token
-      再重拼，避免出现 ``pin=xxx;jskey=pin=xxx;...`` 这类前缀重复。
+      再重拼，避免出现 ``pin=xxx;jskey=pin=xxx;...`` 这类前缀重复；
+    * 含分隔符但无法解析出合法 token（或 token < 20 字符）时返回 None，由调用方丢弃。
     """
     pin = str(ent.get("pin") or "")
-    token = str(ent.get("wskey") or "")
+    token = str(ent.get("wskey") or "").strip()
     key_name = str(ent.get("key_name") or "wskey").lower()
-    if "=" in token or ";" in token:
+    if ";" in token or _FULL_WSCK_RE.match(token):
         clean_token, embedded_name = parse_wsck_text(token, pin)
-        if clean_token and clean_token != token:
-            token = clean_token
-            if embedded_name == "jskey":
-                key_name = "jskey"
+        if not clean_token or clean_token == token or ";" in clean_token:
+            return None
+        token = clean_token
+        if embedded_name == "jskey":
+            key_name = "jskey"
+    if len(token) < 20:
+        return None
     fmt = "jskey" if (keyword_hit or key_name == "jskey") else "wskey"
     return {**ent, "wskey": token, "key_name": fmt, "wsck": format_wsck(pin, token, fmt)}
 
@@ -97,7 +101,10 @@ def parse_credentials(text: str, keywords: list[str] | str | None = None) -> lis
     index: dict[tuple[str, str], int] = {}
     for ent in entries:
         if ent.get("kind") == "wskey":
-            ent = _normalize_wskey_entry(ent, keyword_hit)
+            normalized = _normalize_wskey_entry(ent, keyword_hit)
+            if normalized is None:
+                continue
+            ent = normalized
         key = (str(ent.get("kind")), str(ent.get("pin")))
         if key in index:
             prev = index[key]
@@ -121,7 +128,7 @@ def _match_env_by_pin(envs: list[dict[str, Any]], pin: str, *, ck_env: bool,
         value = str(env.get("value") or "")
         if ck_env:
             norm = normalize_ck(value)
-            if norm and decode_pin(cookie_dict(norm).get("pt_pin", "")) == pin_text:
+            if norm and decode_pin(cookie_dict(norm).get("pt_pin", "")).lstrip("@").lower() == pin_norm:
                 return env
         else:
             # 兼容旧数据：历史 JD_WSCK 只存裸 token（无 pin 前缀），按 token 相等认定为同一凭据
@@ -138,17 +145,23 @@ async def _upsert(ql: QingLongClient, name: str, pin: str, value: str,
                   legacy_token: str = "") -> str:
     existing = _match_env_by_pin(envs, pin, ck_env=ck_env, legacy_token=legacy_token)
     if existing:
-        # 用户发送新凭据视为修复/启用：status 置 0，避免旧变量处于禁用状态时“更新成功但不生效”
-        await ql.update_env(existing.get("id"), name, value, pin, 0)
+        # 只覆盖值：不提交 remarks / labels / status，原有备注与标签保持不变
+        await ql.update_env(existing.get("id"), name, value)
+        # 若原变量处于禁用状态（status != 0），用独立 enable 接口重新启用，仍不动备注与标签
+        if str(existing.get("status") or 0) != "0":
+            try:
+                await ql.enable_envs([existing.get("id")])
+            except QingLongError as exc:
+                raise QingLongError(f"值已更新，但启用失败：{exc}") from exc
         envs = [e for e in envs if e.get("id") != existing.get("id")]
-        envs.append({**existing, "value": value, "remarks": pin, "status": 0})
+        envs.append({**existing, "value": value, "status": 0})
         return "更新"
     await ql.create_env(name, value, pin)
     envs.append({"name": name, "value": value, "remarks": pin})
     return "新增"
 
 
-async def ingest_to_qinglong(cfg: Any, text: str, *, source: str = "bot",
+async def ingest_to_qinglong(cfg: Any, text: str, *,
                              entries: list[dict[str, Any]] | None = None,
                              client: QingLongClient | None = None) -> dict[str, Any]:
     """把文本中的 CK / wskey / jskey 条目按 ifox 解析规则写入青龙环境变量。
@@ -158,8 +171,7 @@ async def ingest_to_qinglong(cfg: Any, text: str, *, source: str = "bot",
     """
     parsed = list(entries) if entries is not None else parse_credentials(
         text, keywords=jskey_keywords_from_cfg(cfg))
-    summary: dict[str, Any] = {"empty": not parsed, "items": [], "ck": [], "wskey": [],
-                               "failed": []}
+    summary: dict[str, Any] = {"empty": not parsed, "items": [], "failed": []}
     if not parsed:
         return summary
     ql = client or QingLongClient(cfg)
@@ -169,15 +181,15 @@ async def ingest_to_qinglong(cfg: Any, text: str, *, source: str = "bot",
             return {**summary, "failed": [{"pin": "", "msg": "青龙未配置"}]}
         ck_name = str(cfg.get("QL_CKEnvName") or "JD_COOKIE")
         wsk_name = str(cfg.get("QL_WSCKEnvName") or "JD_WSCK")
-        ck_envs = await ql.list_envs(ck_name)
-        wsk_envs = await ql.list_envs(wsk_name)
+        kinds = {str(ent.get("kind")) for ent in parsed}
+        ck_envs = await ql.list_envs(ck_name) if "ck" in kinds else []
+        wsk_envs = await ql.list_envs(wsk_name) if "wskey" in kinds else []
         for ent in parsed:
             kind = ent.get("kind")
             pin = str(ent.get("pin") or "")
             try:
                 if kind == "ck":
                     verb = await _upsert(ql, ck_name, pin, str(ent["ck"]), ck_envs, ck_env=True)
-                    summary["ck"].append(pin)
                     summary["items"].append({"kind": "ck", "pin": pin, "ok": True,
                                              "msg": f"{verb} {ck_name}（CK）"})
                 elif kind == "wskey":
@@ -185,7 +197,6 @@ async def ingest_to_qinglong(cfg: Any, text: str, *, source: str = "bot",
                     # 用户要求：wskey / jskey 统一写完整 pin=..;wskey=..; / pin=..;jskey=..; 文本
                     verb = await _upsert(ql, wsk_name, pin, str(ent["wsck"]), wsk_envs,
                                          ck_env=False, legacy_token=str(ent.get("wskey") or ""))
-                    summary["wskey"].append(pin)
                     summary["items"].append({"kind": "wskey", "pin": pin, "ok": True,
                                              "msg": f"{verb} {wsk_name}（{key_name}）"})
                 else:
